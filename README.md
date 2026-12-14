@@ -6,7 +6,7 @@
 
 [下载 Windows x64 版](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Windows-x64-v0.6.0.zip)　·　[宣传片 · 41 秒 / 1080p](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Promo-1080p.mp4)　·　[版本与校验文件](https://github.com/mUggles1/TETRA/releases/tag/v0.6.0)
 
-![TETRA 的四体星盘，四个成员在同一工作区中](docs/orbit.jpg)
+[![TETRA 的四体星盘与四位成员 · 点击查看原尺寸星盘](docs/preview.webp)](docs/orbit.jpg)
 
 ## 从一个任务开始
 
