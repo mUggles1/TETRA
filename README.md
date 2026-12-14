@@ -63,3 +63,9 @@ dotnet publish work/tetra-desktop/TETRA.csproj -c Release -o dist
 ## 鸣谢与许可
 
 星盘部分源自 [AFangTeam/TriBody-Agents](https://github.com/AFangTeam/TriBody-Agents)，亮星数据来自 [d3-celestial](https://github.com/ofrohn/d3-celestial)。相关版权声明和许可见 [第三方声明](THIRD-PARTY-NOTICES.txt)。仓库公开提供 TETRA 完整构建源码，第三方许可适用于各自对应的内容。
+
+## 代码与品牌授权
+
+TETRA 在 `work/` 下的原创代码采用 [Mozilla Public License 2.0](LICENSE)，包括 v0.6.0 的对应代码。具体范围见 [NOTICE](NOTICE)。允许商用和二次开发。对外分发可执行版本时，请告知接收者如何获取该版本中受 MPL 保护的源码及其修改，并保留许可及第三方声明。独立编写且不含受保护代码的新文件可以采用其他许可。
+
+折面 T 标识、头像、截图及宣传片单独管理。发布修改版或分享素材前，请查看[品牌使用规范](TRADEMARK.md)和[素材授权](ASSETS-LICENSE.md)。

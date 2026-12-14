@@ -1,0 +1,16 @@
+TETRA · Copyright 2026 TETRA contributors
+SPDX-License-Identifier: MPL-2.0
+
+This Source Code Form is subject to the terms of the Mozilla Public
+License, v. 2.0. If a copy of the MPL was not distributed with this
+file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+This notice covers original TETRA source code under work/, including
+scripts, shaders, UI source, project files and tests. It also applies to
+the corresponding original code in v0.6.0 (81080199564f15a6aaec7277248f06f796ac5bcc).
+Source for that release: https://github.com/mUggles1/TETRA/tree/v0.6.0/work
+
+Third-party code, data and dependencies retain their own terms. See
+THIRD-PARTY-NOTICES.txt and work/tetra-prototype/LICENSE-TriBody.txt.
+For non-code assets and branding see ASSETS-LICENSE.md and TRADEMARK.md.
+These policies do not add restrictions to the MPL code license.
