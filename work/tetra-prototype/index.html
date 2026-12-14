@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#080b16">
+<title>TETRA</title><!--TETRA_SLOT:HEAD_EXTRA--><link rel="icon" type="image/x-icon" href="__TETRA_ICON__">
+<style>__TETRA_STYLE__<!--TETRA_SLOT:STYLE_EXTRA--></style>
+</head>
+<body>
+<main class="workspace" id="workspace">
+  <header class="bar">
+    <a class="brand" href="#" aria-label="TETRA 首页"><span>TETRA</span></a>
+    <div class="separator"></div>
+    <!--TETRA_SLOT:PROJECT-->
+    <div class="spacer"></div>
+    <!--TETRA_SLOT:HEADER_RIGHT-->
+    <button class="icon-btn" id="fullscreen" type="button" title="全屏" aria-label="全屏"><i data-icon="expand"></i></button>
+  </header>
+  <div class="content">
+    <section class="orbit-area" aria-label="正四面体星盘">
+      <canvas id="orbit" tabindex="0" aria-label="拖动调整观察视角，滚轮缩放"></canvas>
+      <div class="nodes" id="nodes"></div>
+      <nav class="rail" aria-label="工作区">
+        <button class="icon-btn on" id="orbitMode" type="button" title="星盘" aria-label="星盘"><i data-icon="orbit"></i></button>
+        <button class="icon-btn" id="openChat" type="button" title="__TETRA_TEXT_GROUP_TITLE__" aria-label="__TETRA_TEXT_GROUP_TITLE__"><i data-icon="chat"></i></button>
+        <button class="icon-btn" id="openTasks" type="button" title="__TETRA_TEXT_TASKS_TITLE__" aria-label="__TETRA_TEXT_TASKS_TITLE__"><i data-icon="list"></i></button>
+        <button class="icon-btn" id="openRoster" type="button" title="AI 娘档案与战绩" aria-label="AI 娘档案与战绩"><i data-icon="roster"></i></button>
+      </nav>
+      <div class="demo-control">
+        <button id="runDemo" type="button"><!--TETRA_SLOT:DEMO_BTN--></button>
+      </div>
+    </section>
+    <aside id="panel" class="panel" aria-label="协作侧栏" hidden>
+      <header class="panel-header">
+        <div id="panelBadge" class="panel-badge" aria-hidden="true" hidden></div>
+        <div id="panelTitle"><strong>__TETRA_TEXT_GROUP_TITLE__</strong><small>4 位成员</small></div>
+        <div class="spacer"></div>
+        <button class="icon-btn" id="focus" type="button" title="专注阅读" aria-label="专注阅读" aria-pressed="false"><i data-icon="expand"></i></button>
+        <button class="icon-btn" id="closePanel" type="button" title="收起侧栏" aria-label="收起侧栏"><i data-icon="close"></i></button>
+      </header>
+      <div id="messages" class="messages" role="log" aria-label="聊天消息" aria-live="polite"></div>
+      <div id="taskList" class="tasks" hidden></div>
+      <div id="rosterView" class="roster-view" hidden></div>
+    </aside>
+  </div>
+  <form class="composer" id="composer">
+    <label class="sr-only" for="message">输入任务</label>
+    <textarea id="message" rows="1" maxlength="4000" autocomplete="off" placeholder="__TETRA_TEXT_COMPOSER_PLACEHOLDER__"></textarea>
+    <div class="composer-tools">
+      <div class="recipient">
+        <button class="selector" id="mention" type="button" title="指定接收人" aria-label="指定接收人" aria-expanded="false">@</button>
+        <div id="agentsMenu" class="menu" aria-label="选择接收人" hidden></div>
+      </div>
+      <span class="separator"></span><span class="composer-mode" id="recipientLabel"><i data-icon="spark"></i><span>__TETRA_TEXT_MODE_LABEL__</span></span>
+      <!--TETRA_SLOT:COMPOSER_TOOLS-->
+      <span class="spacer"></span>
+      <button class="send" type="submit" title="__TETRA_TEXT_SEND_TITLE__" aria-label="__TETRA_TEXT_SEND_TITLE__"><i data-icon="send"></i></button>
+    </div>
+  </form>
+  <div class="sr-only" id="status" role="status"></div>
+</main>
+<!--TETRA_SLOT:CONFIG_SCRIPT-->
+<script>__TETRA_HIGHLIGHT__</script>
+<script>__TETRA_MARKDOWN__</script>
+<script>__TETRA_PLANET_MATERIALS__</script>
+<script>__TETRA_ORBIT__</script>
+<script>__TETRA_APP__</script>
+<!--TETRA_SLOT:DESKTOP_EXTRA-->
+</body>
+</html>
+

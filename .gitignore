@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+work/tetra-desktop/ui/
+work/tetra-desktop/publish/
+work/tetra-prototype/TETRA-Prototype.html
+outputs/TETRA-Prototype.html
+dist/
+.vs/
+*.user
+*.log
+.env
+.env.*
