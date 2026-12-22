@@ -300,7 +300,12 @@ internal sealed partial class TetraWindow : Form
             if (args.WebMessageAsJson.Length > limit) return;
             object result = type switch
             {
-                "connections" => new { ok = true, connections = bridge.Inspect(), cliEnabled = true, cliProviders = cli.Inspect(), settings = appSettings, customPortraits = LoadCustomPortraits() },
+                "connections" => new { ok = true, connections = bridge.Inspect(), cliEnabled = true, desktopOnly = DesktopOnly(), cliProviders = cli.Inspect(), settings = appSettings, customPortraits = LoadCustomPortraits() },
+                "checkUpdates" => await CheckUpdates(false),
+                "downloadUpdate" => await CheckUpdates(true),
+                "pickMedia" => await PickMediaInfo(),
+                "openCodeDesk" => OpenCodeDesk(body),
+                "setDesktopOnly" => SetDesktopOnly(body),
                 "saveSettings" => SaveAppSettings(body),
                 "savePreferences" => SaveUserPreferences(body),
                 "pickPortrait" => PickCustomPortrait(body),
@@ -322,7 +327,7 @@ internal sealed partial class TetraWindow : Form
                 "chooseProjectFolder" => ChooseProjectFolder(GetString(body, "folder"), false),
                 "chooseWorktreeParent" => ChooseProjectFolder(GetString(body, "folder"), true),
                 "openProjectFolder" => OpenProjectFolder(GetString(body, "folder")),
-                "gitStatus" or "gitCompare" or "gitDiff" or "gitStage" or "gitUnstage" or "gitCommit"
+                "gitRemote" or "gitStatus" or "gitCompare" or "gitDiff" or "gitStage" or "gitUnstage" or "gitCommit"
                     or "gitSwitch" or "gitCreateBranch" or "gitRenameBranch"
                     or "gitDeleteBranch" or "gitAddWorktree" or "gitRemoveWorktree" or "gitPrepareArena"
                     or "gitArenaDiff" or "gitArenaAdopt" or "gitArenaRollback" or "gitArenaCleanup" => await git.Handle(type, body),
@@ -361,10 +366,65 @@ internal sealed partial class TetraWindow : Form
         if (CanReply()) browser.CoreWebView2.PostWebMessageAsJson(ActivatedMessage);
     }
 
+    private async Task<object> CheckUpdates(bool download)
+    {
+        try{
+            var release=await Updates.Latest();
+            if(!download||!release.Newer)return new{ok=true,newer=release.Newer,status=release.Newer?"可用稳定版 "+release.Tag:"最新稳定版 "+release.Tag+"，无需升级"};
+            using var picker=new SaveFileDialog{FileName=release.Asset,Filter="ZIP|*.zip"};
+            if(picker.ShowDialog(this)!=DialogResult.OK)return new{ok=false,status="已取消下载。"};
+            if(File.Exists(picker.FileName))return new{ok=false,status="请选择新文件名。"};
+            await Updates.Download(release,picker.FileName);
+            return new{ok=true,status="已下载并核对 SHA-256。退出后请将新版解压到新目录，保留原版以便回退。"};
+        }catch(Exception ex){AppLog.Error("Update","更新检查失败",ex);return new{ok=false,status="无法获取或校验稳定版，请稍后重试。"};}
+    }
+
+    private async Task<object> PickMediaInfo()
+    {
+        using var picker=new OpenFileDialog{Title="选择可信素材，只向草稿添加文件名及媒体参数",
+            Filter="媒体与场景|*.mp4;*.mov;*.webm;*.png;*.jpg;*.jpeg;*.webp;*.mp3;*.wav;*.blend"};
+        if(picker.ShowDialog(this)!=DialogResult.OK)return new {ok=false,status="已取消。"};
+        try{
+            var content=await MediaTools.Describe(picker.FileName);
+            return new {ok=true,name=Path.GetFileName(picker.FileName),content};
+        }catch(Exception ex){return new {ok=false,status=ex.Message};}
+    }
+
+    private object OpenCodeDesk(JsonElement body)
+    {
+        var root=GetString(body,"folder");
+        if(string.IsNullOrWhiteSpace(root)||!Path.IsPathFullyQualified(root)||root.StartsWith(@"\")||!Directory.Exists(root))
+            return new {ok=false,status="请先关联本地项目目录。"};
+        new CodeDesk(root).Show(this);
+        return new {ok=true};
+    }
+
+    private string RouteFile => Path.Combine(dataStore.DataRoot, "desktop-only.json");
+    private string[] DesktopOnly()
+    {
+        if (!File.Exists(RouteFile)) return [];
+        try { return JsonSerializer.Deserialize<string[]>(File.ReadAllText(RouteFile)) ?? []; }
+        catch { return ["gemini","codex","dsh","claude"]; }
+    }
+
+    private object SetDesktopOnly(JsonElement body)
+    {
+        string agent = GetString(body,"agent") ?? "";
+        if (agent is not ("gemini" or "codex" or "dsh" or "claude")) return new { ok = false };
+        var entries = DesktopOnly().ToHashSet();
+        if (body.GetProperty("enabled").GetBoolean()) entries.Add(agent);
+        else entries.Remove(agent);
+        Directory.CreateDirectory(dataStore.DataRoot);
+        File.WriteAllText(RouteFile + ".tmp", JsonSerializer.Serialize(entries));
+        File.Move(RouteFile + ".tmp", RouteFile, true);
+        return new {ok = true};
+    }
+
     private async Task<object> RunCliAsync(JsonElement body)
     {
         string runId = GetString(body, "runId") ?? Guid.NewGuid().ToString("N");
         string agent = GetString(body, "agent") ?? "";
+        if (DesktopOnly().Contains(agent)) return new {ok=false,status="该成员仅使用桌面模式，请先切换到桌面交接。"};
         string prompt = GetString(body, "prompt") ?? "";
         string mode = GetString(body, "permissionMode") ?? "readonly";
         string? folder = GetString(body, "folder");
@@ -395,6 +455,7 @@ internal sealed partial class TetraWindow : Form
     private async Task<object> PingCliAsync(JsonElement body)
     {
         string agent = GetString(body, "agent") ?? "";
+        if (DesktopOnly().Contains(agent)) return new {ok=false,status="该成员仅使用桌面模式。"};
         string? rawModel = GetString(body, "model");
         if (!string.IsNullOrWhiteSpace(rawModel) && !CliProviderBridge.IsValidModelName(rawModel))
             return new CliPingResult(false, agent, agent, 0, "参数无效", "模型名仅支持字母、数字及 . _ : / @ -，且不能以 - 开头。");
@@ -442,6 +503,8 @@ internal sealed partial class TetraWindow : Form
                 1.42,
                 mockSeries);
         }
+        if (agent == "gemini" && DesktopOnly().Contains(agent))
+            return new AgentUsageReport(false, agent, "仅桌面", null, null, null, [], [], "仅桌面模式不启动 agy 用量查询。");
         return await usageBridge.GetUsageAsync(agent, force);
     }
 
@@ -849,6 +912,12 @@ internal sealed partial class TetraWindow : Form
         {
             return new(true, "受控桌面交接已就绪（未启动外部客户端）", "draft");
         }
+        if (agent == "dot")
+        {
+            return new(true, string.IsNullOrWhiteSpace(draft)
+                ? "已请求打开 ChatGPT 桌面端（自检模拟）。"
+                : "已交给 ChatGPT 桌面端打开 Dot 草稿（自检模拟）。", "draft");
+        }
         return agent == "codex" && draft == "镜头 A+B & 光线"
             ? new(true, "联调回执", "draft")
             : new(false, "测试交接内容不匹配。", "");
@@ -896,7 +965,7 @@ internal sealed partial class TetraWindow : Form
         string? raw = dataStore.LoadWorkspaceJson();
         return raw is null
             ? new { ok = true, found = false, dataDir = dataStore.DataRoot }
-            : new { ok = true, found = true, data = raw, dataDir = dataStore.DataRoot };
+            : new { ok = true, found = true, recovered = dataStore.UsedBackup, data = raw, dataDir = dataStore.DataRoot };
     }
 
     private object SaveWorkspace(JsonElement body)

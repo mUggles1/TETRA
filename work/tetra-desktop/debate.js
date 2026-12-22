@@ -171,11 +171,12 @@
             toPipeBtn.id = 'debateToPipeline';
             toPipeBtn.type = 'button';
             toPipeBtn.onclick = () => {
+                if (brief.length > 3900) return setStatus("交接内容超限，请精简议题后重试。", true);
                 dialog.close();
                 window.tetraPipeline?.open?.();
                 const taskBox = byId('pipelineTask');
                 if (taskBox) {
-                    taskBox.value = brief.slice(0, 3900);
+                    taskBox.value = brief;
                     taskBox.focus();
                 }
                 desktop.announce('已将圆桌裁决预填至接力流水线，可直接编排步骤并执行。');
@@ -185,6 +186,7 @@
             toArenaBtn.id = 'debateToArena';
             toArenaBtn.type = 'button';
             toArenaBtn.onclick = () => {
+                if (brief.length + 12 > 3900) return setStatus("交接内容超限，请精简议题后重试。", true);
                 dialog.close();
                 const arenaBox = byId('arenaWorktrees');
                 if (arenaBox) {
@@ -193,7 +195,7 @@
                 }
                 if (editor) {
                     const draft = `@大白龙 @大小姐 ${brief}`;
-                    editor.value = draft.slice(0, 3900);
+                    editor.value = draft;
                     editor.focus();
                 }
                 desktop.announce('已开启「隔离竞技」并装填圆桌裁决任务，确认后发送即可双分支并行实现。');
@@ -212,16 +214,10 @@
             ''
         ];
         const prior = session.turns.slice(0, idx).filter(t => t.status === 'done' && t.output);
-        if (prior.length) {
-            lines.push('[前序圆桌发言]');
-            for (const p of prior) {
-                const excerpt = p.output.length > 1600 ? p.output.slice(0, 1200) + '\n…[略]…\n' + p.output.slice(-300) : p.output;
-                lines.push(`- ${agentName(p.agent)}（${p.seat} · ${voteLabel(p.vote)}）：${excerpt}`);
-            }
-            lines.push('');
-        }
-        lines.push(`[你的任务] ${turn.prompt}`);
-        return lines.join('\n').slice(0, 11400);
+        return composeContext(lines.join('\n'), prior.map(p => ({
+            label: `- ${agentName(p.agent)}（${p.seat} · ${voteLabel(p.vote)}）：`,
+            body: p.output
+        })), `[你的任务] ${turn.prompt}`, session.executionMode === 'app' ? 3900 : 11400);
     }
 
     async function advanceTurn(idx) {
@@ -236,7 +232,16 @@
         const turn = session.turns[idx];
         const curIdx = agentIndex(turn.agent);
         const prevIdx = idx > 0 ? agentIndex(session.turns[idx - 1].agent) : 0;
-        const prompt = buildTurnPrompt(idx);
+        let prompt;
+        try { prompt = buildTurnPrompt(idx); }
+        catch (error) {
+            turn.status = session.status = 'failed';
+            turn.error = error.message;
+            session.currentIndex = idx;
+            setStatus(turn.error, true);
+            render();
+            return;
+        }
         session.currentIndex = idx;
         desktop.flashTransfer(prevIdx >= 0 ? prevIdx : 0, curIdx >= 0 ? curIdx : 0);
 
@@ -245,7 +250,7 @@
             session.status = 'waiting_receipt';
             setStatus(`已向 ${agentName(turn.agent)} 桌面端发起第 ${idx + 1} 轮圆桌发言，请录入回执。`);
             render();
-            const openRes = await desktop.request('open', { agent: turn.agent, draft: prompt.slice(0, 3900) });
+            const openRes = await desktop.request('open', { agent: turn.agent, draft: prompt });
             if (!openRes.ok) {
                 turn.status = 'failed';
                 turn.error = openRes.status || '桌面交接失败。';

@@ -109,6 +109,10 @@
     renderLabels();
   });
   document.addEventListener('tetra-open-roster', () => openPanel('roster'));
+  document.addEventListener('tetra-open-dot', () => {
+    openPanel('dot');
+    editor.focus();
+  });
   document.addEventListener('tetra-member-states', ({ detail }) => {
     const counts = detail?.busyCounts;
     if (!Array.isArray(counts)) return;
@@ -152,9 +156,11 @@
   }
 
   function updateControls() {
-    const displayingChat = panelMode === 'chat' || panelMode === 'agent';
+    const isDotChat = panelMode === 'dot';
+    const displayingChat = panelMode === 'chat' || panelMode === 'agent' || isDotChat;
     const displayingRoster = panelMode === 'roster';
     workspace.classList.toggle('has-chat', displayingChat);
+    workspace.classList.toggle('is-dot-chat', isDotChat);
     workspace.classList.toggle('has-roster', displayingRoster);
     workspace.classList.toggle('focused', focused);
     orbit.setFocused(focused);
@@ -181,18 +187,23 @@
 
     const privateChat = recipient === null ? null : agents[recipient];
     const modeEl = byId('recipientLabel');
-    modeEl.querySelector('span').textContent = privateChat ? '@' + privateChat.name : uiText.modeLabel;
-    modeEl.hidden = !privateChat && Boolean(uiText.hideDefaultModeLabel);
-    editor.placeholder = privateChat ? '向' + privateChat.name + uiText.directPlaceholderSuffix : uiText.defaultPlaceholder;
+    modeEl.querySelector('span').textContent = isDotChat ? 'Dot · 桌面交接'
+      : privateChat ? '@' + privateChat.name : uiText.modeLabel;
+    modeEl.hidden = !isDotChat && !privateChat && Boolean(uiText.hideDefaultModeLabel);
+    editor.placeholder = isDotChat ? '向 Dot 发送消息（交接到本机 ChatGPT 桌面端）…'
+      : privateChat ? '向' + privateChat.name + uiText.directPlaceholderSuffix : uiText.defaultPlaceholder;
     const heading = byId('panelTitle');
     heading.firstElementChild.textContent = displayingRoster ? 'AI 娘档案与战绩'
+      : isDotChat ? 'Dot'
       : panelMode === 'tasks' ? '任务记录'
       : panelMode === 'agent' ? privateChat.name : uiText.groupTitle;
     heading.lastElementChild.textContent = displayingRoster ? '四体图鉴 · 荣誉勋章'
+      : isDotChat ? 'GPT 卫星 · 本机 ChatGPT 桌面交接'
       : panelMode === 'tasks' ? '本次会话'
       : panelMode === 'agent' ? privateChat.provider : '4 位成员';
     if (panelBadge) {
-      const nextKey = panelMode === 'agent' && privateChat ? `agent:${recipient}`
+      const nextKey = isDotChat ? 'dot'
+        : panelMode === 'agent' && privateChat ? `agent:${recipient}`
         : (panelMode === 'chat' || displayingRoster) ? 'group'
         : 'none';
       if (nextKey !== lastBadgeKey) {
@@ -201,6 +212,11 @@
         if (nextKey === 'none') {
           panelBadge.hidden = true;
           delete panelBadge.dataset.kind;
+        } else if (nextKey === 'dot') {
+          panelBadge.hidden = false;
+          panelBadge.dataset.kind = 'dot';
+          panelBadge.style.setProperty('--badge-color', '#7dd3fc');
+          panelBadge.append(make('span', 'dot-orb'));
         } else if (nextKey.startsWith('agent:')) {
           panelBadge.hidden = false;
           panelBadge.dataset.kind = 'agent';
@@ -262,6 +278,48 @@
   ];
 
   function renderEmptyState() {
+    if (panelMode === 'dot') {
+      const card = make('section', 'empty-agent-card');
+      card.dataset.kind = 'dot';
+      card.style.setProperty('--member', '#7dd3fc');
+
+      const orbWrap = make('div', 'empty-dot-orb');
+      orbWrap.append(make('span', 'dot-orb dot-orb-lg'));
+
+      const titleRow = make('div', 'empty-agent-title');
+      titleRow.append(
+        make('strong', '', 'Dot'),
+        make('span', 'empty-agent-role', 'GPT 卫星'),
+        make('small', '', '本机 ChatGPT 桌面交接')
+      );
+
+      const quoteEl = make('p', 'empty-agent-quote', '大白龙的绕轨常驻小卫星。在下方输入消息，将直接装填草稿并交接到本机 ChatGPT 桌面端。');
+      const launchBtn = make('button', 'empty-prompt-chip dot-launch-btn', '↗ 直接唤起本机 ChatGPT 桌面端');
+      launchBtn.type = 'button';
+      launchBtn.addEventListener('click', () => {
+        document.dispatchEvent(new Event('tetra-launch-dot-app'));
+      });
+      const chips = make('div', 'empty-prompt-list');
+      const dotPrompts = [
+        '帮我整理今天的工作重点与推进清单。',
+        '把下面这段想法润色成清晰可落地的方案：',
+        '结合当前项目进度，给我 3 个实用的改进建议。'
+      ];
+      for (const text of dotPrompts) {
+        const chip = make('button', 'empty-prompt-chip', text);
+        chip.type = 'button';
+        chip.addEventListener('click', () => {
+          editor.value = text;
+          editor.focus();
+          editor.setSelectionRange(text.length, text.length);
+        });
+        chips.append(chip);
+      }
+      card.append(orbWrap, titleRow, quoteEl, launchBtn, chips);
+      messages.append(card);
+      return;
+    }
+
     if (panelMode === 'agent' && recipient !== null && agents[recipient]) {
       const agent = agents[recipient];
       const prof = window.tetraRoster?.getProfile?.(recipient);
@@ -327,37 +385,61 @@
     messages.append(groupCard);
   }
 
+  let historyView = '', historyLimit = 80;
   function renderMessages(forceScrollBottom = false) {
     if (messages.hidden) return;
     const hadContent = messages.childElementCount > 0;
     const prevScrollTop = messages.scrollTop;
     const stickBottom = forceScrollBottom || !hadContent || isNearBottom();
     messages.replaceChildren();
-    const filter = panelMode === 'agent' ? recipient : null;
+    const filter = panelMode === 'dot' ? 'dot' : (panelMode === 'agent' ? recipient : null);
     const items = typeof window.TetraMessageSource === 'function'
       ? window.TetraMessageSource(filter)
       : history.filter(item => filter === null || item.thread === filter);
-    for (const item of items) {
+    const view = JSON.stringify([window.tetraDesktop?.project?.id, filter]);
+    if (view !== historyView || forceScrollBottom) historyLimit = 80;
+    historyView = view;
+    const offset = Math.max(0, items.length - historyLimit);
+    if (offset) {
+      const more = make('button', 'msg-copy history-more', '查看更早的消息（还有 ' + offset + ' 条）');
+      more.type = 'button';
+      more.onclick = () => {
+        const bottom = messages.scrollHeight - messages.scrollTop;
+        historyLimit += 80;
+        renderMessages();
+        messages.scrollTop = messages.scrollHeight - bottom;
+      };
+      messages.append(more);
+    }
+    for (const item of items.slice(offset)) {
       if (item.from === null) {
         const row = make('div', 'message mine');
         if (item.to) {
           const toIdx = typeof item.toAgent === 'number' ? item.toAgent : agents.findIndex(a => a.name === item.to);
           const tag = make('small', 'handoff-recipient', '交给 ' + item.to);
-          if (toIdx >= 0 && agents[toIdx]) tag.style.setProperty('--handoff-color', agents[toIdx].color);
+          if (item.toAgent === 'dot') tag.style.setProperty('--handoff-color', '#7dd3fc');
+          else if (toIdx >= 0 && agents[toIdx]) tag.style.setProperty('--handoff-color', agents[toIdx].color);
           row.append(tag);
         }
         row.append(make('p', '', item.text));
         messages.append(row);
         continue;
       }
-      const agent = agents[item.from];
+      const isDot = item.from === 'dot';
+      const agent = isDot ? { name: 'Dot', provider: 'ChatGPT 桌面端', color: '#7dd3fc' } : agents[item.from];
       const row = make('div', 'message');
       row.style.setProperty('--member', agent.color);
       if (item.streaming) {
         row.classList.add('is-streaming');
         if (item.runId) row.dataset.runId = item.runId;
       }
-      row.append(avatar(agent));
+      if (isDot) {
+        const dotAva = make('span', 'dot-msg-avatar');
+        dotAva.append(make('span', 'dot-orb'));
+        row.append(dotAva);
+      } else {
+        row.append(avatar(agent));
+      }
       const body = make('div', 'body');
       const speaker = make('div', 'speaker');
       speaker.append(make('strong', '', agent.name), make('small', '', agent.provider));
@@ -388,7 +470,7 @@
         retryBtn.addEventListener('click', () => window.TetraOnRetry(item));
         msgActions.append(retryBtn);
       }
-      if (typeof window.TetraOnRelay === 'function' && !item.streaming && !item.failed && item.text) {
+      if (!isDot && typeof window.TetraOnRelay === 'function' && !item.streaming && !item.failed && item.text) {
         const nextIdx = [2, 3, 1, 0][item.from] ?? 0;
         const relayBtn = make('button', 'msg-copy msg-relay', `转交${agents[nextIdx].name} ▸`);
         relayBtn.type = 'button';

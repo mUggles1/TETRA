@@ -1,5 +1,64 @@
 using System.Diagnostics;
 
+if(args is ["--update-smoke"]){
+    var update=await Updates.Latest("0.0.1");
+    string file=Path.Combine(Directory.CreateTempSubdirectory("tetra-update-").FullName,update.Asset);
+    await Updates.Download(update,file);
+    using var zip=System.IO.Compression.ZipFile.OpenRead(file);
+    Console.WriteLine($"Verified stable {update.Tag} {zip.Entries.Count} entries");
+    return update.Newer&&zip.Entries.Any(e=>e.Name=="TETRA.exe")?0:1;
+}
+if(args is ["--media",var clip]){
+    string folder=Directory.CreateTempSubdirectory("tetra-media-").FullName;
+    string scene=Path.Combine(folder,"sample.blend");
+    await MediaTools.Run("blender","--background","--factory-startup","--disable-autoexec","--python-exit-code","1",
+        "--python-expr","import bpy,sys; bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])","--",scene);
+    string info=await MediaTools.Describe(scene);
+    string video=await MediaTools.Describe(clip);
+    string png=Path.Combine(folder,"sample.png");
+    await MediaTools.Frame(clip,png,3);
+    string image=await MediaTools.Describe(png);
+    Console.WriteLine(info+" "+png);
+    return info.Contains("objects")&&video.Contains("h264")&&image.Contains("png")&&image.Contains("1920")?0:1;
+}
+
+if (args is ["--live-routes"])
+{
+    var desktop = new DesktopProviderBridge();
+    var cli = new CliProviderBridge();
+    var routes = desktop.Inspect();
+    foreach (var provider in routes)
+    {
+        var opened = desktop.Open(provider.Id, null);
+        Console.WriteLine($"{provider.Id} desktop={opened.Ok} route={provider.Mode}");
+    }
+    var results = await Task.WhenAll(routes.Where(p => p.Id is "codex" or "claude").Select(async provider => {
+        var response = await cli.PingAsync(provider.Id);
+        Console.WriteLine($"{provider.Id} CLI={response.Ok} {response.Status} {CliProviderBridge.FailureHint(response.Detail) ?? (response.Ok ? "OK" : response.Detail[..Math.Min(100,response.Detail.Length)])}");
+        return response.Ok;
+    }));
+    return results.All(ok=>ok) && routes.All(r=>r.Found) ? 0 : 1;
+}
+
+if (args is ["--live-pair"])
+{
+    var dir = Directory.CreateTempSubdirectory("tetra-live-").FullName;
+    var bridge = new CliProviderBridge();
+    async Task<string> Ask(string id, string question)
+    {
+        var r = await bridge.RunAsync(Guid.NewGuid().ToString("N"), id,
+            "No tools. Reply with only the requested value. " + question,
+            "readonly", dir, (_, _) => {}, timeoutSeconds: 90);
+        Console.WriteLine($"{id} success={r.Ok} {r.Status} {r.DurationMs}ms");
+        return r.Ok ? r.Output.Trim() : "";
+    }
+    var pair = await Task.WhenAll(Ask("codex","Return 17 + 29."), Ask("claude","Return 19 + 22."));
+    if (pair[0] != "46" || pair[1] != "41") { return 1; }
+    var review = await Ask("claude", $"A gives {pair[0]}. B gives {pair[1]}. Which equals 17+29? Reply A or B.");
+    return review == "A" ? 0 : 1;
+
+}
+
 int passed = 0;
 int failed = 0;
 
@@ -22,6 +81,15 @@ void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
 }
+
+Test("稳定版检查拒绝降级和预发布包",()=>{
+    var release=System.Text.Json.JsonSerializer.SerializeToElement(new {tag_name="v1.0.0",prerelease=false,draft=false,
+        assets=new[]{new{name="TETRA-Windows-x64-v1.0.0.zip",digest="sha256:"+new string('a',64)}}});
+    Assert(Updates.Parse(release,"1.0.0-rc.1").Newer,"RC 应收到稳定版");
+    Assert(!Updates.Parse(release,"1.1.0").Newer,"拒绝降级");
+    try{Updates.Parse(System.Text.Json.JsonSerializer.SerializeToElement(new{tag_name="v1.1.0",draft=false,prerelease=true}),"1.0.0");throw new Exception("接受了预发布包");}
+    catch(InvalidDataException){}
+});
 
 Test("DesktopProviderBridge: 草稿 URL 编码与 DSH 剪贴板交接", () =>
 {
@@ -142,6 +210,14 @@ Test("AppDataStore: workspace.json 原子读写与导出导入校验", () =>
         string? loaded = store.LoadWorkspaceJson();
         Assert(loaded is not null && loaded.Contains("\"activeId\":\"p1\""), "非法 activeId 应自动归一化为首个项目");
 
+        Assert(store.SaveWorkspaceJson(sample.Replace("任务1", "任务2")).Ok, "第二次保存失败");
+        File.WriteAllText(store.WorkspaceFile, "{");
+        var reopened = new AppDataStore(tempDir);
+        Assert(reopened.LoadWorkspaceJson() == loaded && reopened.UsedBackup, "损坏后无法读取上一有效版本");
+        Assert(reopened.SaveWorkspaceJson(sample).Ok, "恢复后无法继续保存");
+        File.Delete(store.WorkspaceFile);
+        Assert(reopened.LoadWorkspaceJson() == loaded && reopened.UsedBackup, "缺失主文件无法恢复");
+        Assert(reopened.SaveWorkspaceJson(sample).Ok, "恢复后无法继续保存");
         string exportFile = Path.Combine(tempDir, "backup.json");
         var exported = store.ExportWorkspaceToFile(loaded!, exportFile);
         Assert(exported.Ok && File.Exists(exportFile), "导出备份失败");
@@ -224,6 +300,9 @@ Test("CliProviderBridge: 结构化输出、原生会话和连接错误分类", (
     Assert(Parse(dsh, false) == ("答复", "session-test123"), "DSH 结构化回复错误");
     string agy = """{"conversation_id":"conv-12345","status":"SUCCESS","response":"OK"}""";
     Assert(Parse(agy, true) == ("OK", "conv-12345"), "agy 结构化回复错误");
+    Assert(CliProviderBridge.FailureHint("User location is not supported")!.Contains("地区"), "未识别地区限制");
+    Assert(CliProviderBridge.FailureHint("insufficient_quota")!.Contains("额度"), "未识别额度不足");
+    Assert(CliProviderBridge.FailureHint("token has expired")!.Contains("授权"), "未识别授权过期");
     Assert(CliProviderBridge.FailureHint("all_proxy SOCKS no API key for provider route")!.Contains("凭据"), "代理警告遮盖缺少凭据");
     Assert(CliProviderBridge.FailureHint("Please sign in")!.Contains("登录"), "登录状态提示错误");
     Assert(CliProviderBridge.FailureHint("model_not_found")!.Contains("模型"), "模型状态提示错误");
@@ -684,6 +763,23 @@ Test("ArenaBridge & GitProjectBridge: 隔离竞技统一测试、并排 Diff、�
         RunGit(repoDir, "commit", "-m", "init");
 
         var gitBridge = new GitProjectBridge();
+        var bare=Path.Combine(repoDir,".git","test-remote.git");
+        RunGit(repoDir,"init","--bare",bare);
+        RunGit(repoDir,"remote","add","origin",bare);
+        bool Sync(string action) {
+            var data=System.Text.Json.JsonSerializer.SerializeToElement(new {folder=repoDir,branch="main",action});
+            return System.Text.Json.JsonSerializer.SerializeToElement(gitBridge.Handle("gitRemote",data).GetAwaiter().GetResult()).GetProperty("ok").GetBoolean();
+        }
+        Assert(Sync("push") && Sync("fetch") && Sync("history"), "本地远程同步失败");
+        var peer=Path.Combine(repoDir,".git","peer");
+        RunGit(repoDir,"clone","-b","main",bare,peer);
+        RunGit(peer,"-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-m","advance");
+        RunGit(peer,"push","origin","main");
+        File.WriteAllText(Path.Combine(repoDir,"local-only.txt"),"x");
+        Assert(!Sync("pull"),"不应覆盖未提交修改");
+        File.Delete(Path.Combine(repoDir,"local-only.txt"));
+        Assert(Sync("pull") && RunGit(peer,"rev-parse","HEAD")==RunGit(repoDir,"rev-parse","HEAD"),"快进失败");
+        RunGit(repoDir,"remote","remove","origin");
         var arenaBridge = new ArenaBridge();
 
         // 1. 创建隔离竞技槽位并核验返回 baseCommit
@@ -744,14 +840,19 @@ Test("ArenaBridge & GitProjectBridge: 隔离竞技统一测试、并排 Diff、�
         File.WriteAllText(stagedWip, "staged version\n");
         RunGit(repoDir, "add", "staged_wip.txt");
         File.WriteAllText(stagedWip, "working version\n");
-        using var adoptDoc = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new
-        {
-            folder = repoDir,
-            agent = "codex",
-            slotPath = codexSlot.Path,
-            baseCommit
-        }));
-        string adoptJson = System.Text.Json.JsonSerializer.Serialize(gitBridge.Handle("gitArenaAdopt", adoptDoc.RootElement).GetAwaiter().GetResult());
+        using var snapshotJson = System.Text.Json.JsonDocument.Parse(diffJson);
+        var expected = snapshotJson.RootElement.GetProperty("slots").EnumerateArray()
+            .Single(el => el.GetProperty("agent").GetString() == "codex").GetProperty("snapshot").GetString();
+        var checkedRequest = System.Text.Json.JsonSerializer.SerializeToElement(new {
+            folder = repoDir, agent = "codex", slotPath = codexSlot.Path, baseCommit, expectedSnapshot = expected
+        });
+        string changed = Path.Combine(codexSlot.Path, "after-confirm.txt");
+        File.WriteAllText(changed, "changed after confirmation");
+        var rejected = gitBridge.Handle("gitArenaAdopt", checkedRequest).GetAwaiter().GetResult();
+        Assert(!System.Text.Json.JsonSerializer.SerializeToElement(rejected).GetProperty("ok").GetBoolean(),
+               "Changed candidate accepted after confirmation");
+        File.Delete(changed);
+        string adoptJson = System.Text.Json.JsonSerializer.Serialize(gitBridge.Handle("gitArenaAdopt", checkedRequest).GetAwaiter().GetResult());
         using var adoptParsed = System.Text.Json.JsonDocument.Parse(adoptJson);
         Assert(adoptParsed.RootElement.GetProperty("ok").GetBoolean(), "安全采纳失败: " + adoptJson);
         string preHead = adoptParsed.RootElement.GetProperty("preHead").GetString()!;
@@ -932,6 +1033,19 @@ Test("AppDataStore: 个性化配置统一持久化与备份导出导入兼容", 
         Assert(imp.ImportedPreferences!.RosterProfiles?["gemini"].Role == "星际统帅", "导入的自定义人设不匹配");
         Assert(imp.ImportedPreferences!.CustomCommands?.Count == 2, "导入的自定义命令数量不匹配");
         Assert(imp.ImportedPreferences!.UiPreferences?.ShowConstellations == true, "导入的星图偏好不匹配");
+
+        // 同时验证大白龙小卫星 Dot 本地桌面草稿交接（走本机 ChatGPT / Codex 桌面端，不改变主成员列表数量）
+        string? dotUri = null;
+        var dotBridge = new DesktopProviderBridge(
+            scheme => scheme == "codex",
+            appId => appId == "OpenAI.Codex_2p2nqsd0c76g0!App",
+            u => dotUri = u,
+            _ => { },
+            _ => { });
+        Assert(dotBridge.Inspect().Count == 4, "Dot 卫星不应改变 4 位主成员列表");
+        var dotReply = dotBridge.Open("dot", "整理今日重点");
+        Assert(dotReply.Ok && dotReply.Mode == "draft" && dotUri is not null && dotUri.StartsWith("codex://threads/new?prompt=", StringComparison.Ordinal),
+            "Dot 本地桌面草稿交接失败: " + dotReply.Status);
 
         // 兼容旧版不含 preferences 的备份文件
         string legacyPath = Path.Combine(tempRoot, "backup-legacy.json");

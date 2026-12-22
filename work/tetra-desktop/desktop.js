@@ -403,6 +403,10 @@
     }
 
     function request(type, extras = {}) {
+        if ((type==='cliRun'||type==='cliPing') && window.tetraCosts?.warn(extras.agent) &&
+            !confirm('近七日估算已达到预算。仍要调用此成员吗？')) {
+            return Promise.resolve({ok:false,cancelled:true,status:'已取消超预算调用。'});
+        }
         if (!bridge) return Promise.resolve({ ok: false, status: '请打开 TETRA 桌面程序。' });
         const requestId = crypto.randomUUID();
         return new Promise(resolve => {
@@ -413,7 +417,7 @@
                 : type === 'agentUsage' ? 28_000
                 : type.startsWith('git') ? 120_000
                 : 9000;
-            const noTimeout = type === 'chooseProjectFolder' || type === 'chooseWorktreeParent'
+            const noTimeout = type === 'checkUpdates' || type === 'downloadUpdate' || type === 'pickMedia' || type === 'chooseProjectFolder' || type === 'chooseWorktreeParent'
                 || type === 'exportWorkspace' || type === 'importWorkspace';
             const timer = noTimeout ? undefined : setTimeout(() => {
                 waiting.delete(requestId);
@@ -465,6 +469,12 @@
     });
     // 星体用量浮卡逻辑已拆分至 usage.js
 
+    document.addEventListener('tetra-launch-dot-app', async () => {
+        flashTransfer(1, 1);
+        const res = await request('open', { agent: 'dot' });
+        if (res.status) announce(res.status);
+    });
+
     document.addEventListener('tetra-checkout-changed', ({ detail }) => {
         const project = activeProject();
         if (!detail || detail.projectId !== project.id) return;
@@ -473,7 +483,14 @@
 
     window.TetraMessageSource = projectHistory;
     window.tetraDesktop = {
-        request, openProjects: showProjects, projectHistory,
+        request, openProjects: showProjects, projectHistory, switchProject,
+        members: ids.map((id,i)=>({id,name:names[i]})),
+        async runQueued(id) {
+            const item = activeProject().taskQueue?.find(t=>t.id===id);
+            if (!item || !ids.includes(item.agent) || executionMode.value !== 'cli') return false;
+            return dispatchCliDirect([ids.indexOf(item.agent)], item.task, null, id);
+        },
+        runningTasks: () => new Map([...activeRuns].map(([id,meta])=>[id,{...meta,output:liveStreams.get(id)}])),
         renderRecords, flashTransfer, announce, savePreferences,
         async updateWorkspace(change) {
             workspace = await store.update(change);
@@ -592,12 +609,13 @@
             const res = await request('cliPing', { agent: agentId, model });
             if (modelInput && modelInput.value.trim() !== model) return res;
             const sec = ((res.durationMs ?? 0) / 1000).toFixed(1);
+            const checkedAt = new Date().toLocaleTimeString();
             if (res.ok) {
-                const msg = `✓ ${res.status} (${sec}s)${res.detail ? ' · ' + res.detail : ''}`;
+                const msg = `✓ ${checkedAt} · ${res.status} (${sec}s)${res.detail ? ' · ' + res.detail : ''}`;
                 pingResults.set(agentId, { state: 'ok', text: msg });
                 applyPingBadge(badge, 'ok', msg, agentId, true);
             } else {
-                const msg = `✕ ${res.status || '连通失败'}${res.detail ? ' · ' + res.detail : ''}`;
+                const msg = `✕ ${checkedAt} · ${res.status || '连通失败'}${res.detail ? ' · ' + res.detail : ''}`;
                 pingResults.set(agentId, { state: 'fail', text: msg });
                 applyPingBadge(badge, 'fail', msg, agentId, true);
             }
@@ -627,10 +645,14 @@
             const cliHint = cliInfo
                 ? (cliInfo.found ? `CLI 已安装 (${cliInfo.cliName})` : `CLI 未安装 (${cliInfo.cliName})`)
                 : '';
-            const appHint = item.found ? (item.mode === 'draft' ? '桌面草稿可用' : '桌面剪贴板可用') : '未检测到桌面 App';
+            const appHint = item.found ? (item.mode === 'draft' ? '已检测到草稿入口' : '桌面剪贴板交接') : '未检测到桌面 App';
             detail.append(name, make('span', '', item.appName),
                 make('small', '', cliHint ? `${cliHint} · ${appHint}` : appHint));
 
+            const capability = make('small', 'route-capabilities',
+                (item.found ? '桌面 · 手动发送及回执' : '桌面 · 未检测到') + '  /  ' +
+                (cliInfo?.found ? 'CLI · 自动执行与回传，需测连通' : 'CLI · 未检测到'));
+            detail.append(capability);
             const actions = make('div', 'connection-actions');
             const badge = make('div', 'ping-badge');
             badge.dataset.pingAgent = item.id;
@@ -654,9 +676,26 @@
             open.disabled = !item.found;
             open.addEventListener('click', async () => {
                 const response = await request('open', { agent: item.id });
+                capability.textContent = response.ok ? '已请求启动，请在客户端确认窗口。尚未发送任务。' : response.status;
                 announce(response.status);
             });
-            actions.append(pingBtn, open);
+            const only = make('input','desktop-only');
+            only.type = 'checkbox';
+            only.checked = connectionData?.desktopOnly?.includes(item.id) || false;
+            const toggle = make('label','desk-button','仅桌面');
+            toggle.prepend(only);
+            if (only.checked) {
+                pingBtn.disabled = true;
+                capability.textContent = '仅桌面 · CLI 执行和探测均已关闭';
+            }
+            only.onchange = async () => {
+                only.disabled = true;
+                const result = await request('setDesktopOnly',{agent:item.id,enabled:only.checked});
+                if (!result.ok) announce('无法保存连接方式');
+                pingResults.delete(item.id);
+                await refreshConnections();
+            };
+            actions.append(toggle, pingBtn, open);
             top.append(portrait, detail, actions);
 
             const modelRow = make('div', 'connection-model-row');
@@ -687,8 +726,17 @@
 
     function projectHistory(agent) {
         return workspace.handoffs.toReversed().flatMap(item => {
+            if (item.projectId !== activeId) return [];
+            if (agent === 'dot') {
+                if (item.agent !== 'dot') return [];
+                const task = { from: null, to: 'Dot', toAgent: 'dot', text: item.task };
+                if (item.receipt) {
+                    return [task, { from: 'dot', task: item.task, text: item.receipt, itemId: item.id }];
+                }
+                return [task];
+            }
             const index = ids.indexOf(item.agent);
-            if (item.projectId !== activeId || index < 0 || (agent !== null && index !== agent)) return [];
+            if (index < 0 || (agent !== null && index !== agent)) return [];
             const task = { from: null, to: names[index], toAgent: index, text: item.task };
             const isFailed = item.cliState === 'failed' || item.cliState === 'timeout' || item.cliState === 'cancelled';
             if (isFailed) {
@@ -799,6 +847,15 @@
         const resend = make('button', 'desk-button record-resend', '重发到输入框');
         resend.type = 'button';
         resend.addEventListener('click', () => {
+            if (item.agent === 'dot') {
+                if (projects.open) projects.close();
+                document.dispatchEvent(new Event('tetra-open-dot'));
+                editor.value = item.task;
+                editor.focus();
+                editor.setSelectionRange(item.task.length, item.task.length);
+                announce('已将给 Dot 的任务装填回输入框，确认后发送即可交接到本机 ChatGPT 桌面端。');
+                return;
+            }
             const targetName = names[index] ?? names[0];
             const draft = `@${targetName} ${item.task}`;
             editor.value = draft;
@@ -876,7 +933,7 @@
             const method = item.mode === 'draft' ? '已交接草稿' : '已复制任务';
             const timeText = new Date(item.at).toLocaleString('zh-CN', { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' })
                 + (typeof item.durationMs === 'number' && item.durationMs > 0 ? ` · ${(item.durationMs / 1000).toFixed(1)}s` : '');
-            heading.append(make('strong', '', names[index]), make('time', '', timeText));
+            heading.append(make('strong', '', item.agent === 'dot' ? 'Dot (ChatGPT)' : (names[index] ?? item.agent)), make('time', '', timeText));
             if (item.worktreeBranch) heading.append(make('span', 'record-branch', item.worktreeBranch));
             heading.append(status);
             card.append(heading, make('p', '', item.task));
@@ -1059,9 +1116,14 @@
         return parts.length ? `[近期对话历史（仅作延续参考）]\n${parts.join('\n---\n')}` : '';
     }
 
-    async function dispatchCliDirect(targets, draft, originalEditorText = null) {
+    async function dispatchCliDirect(targets, draft, originalEditorText = null, queuedId = null) {
         const project = activeProject();
         const projectId = project.id;
+        const blocked = targets.filter(i=>connectionData?.desktopOnly?.includes(ids[i]));
+        if (blocked.length) {
+            announce(blocked.map(i=>names[i]).join('、')+'仅使用桌面模式，请分开交接。');
+            return false;
+        }
         const busyAgents = new Set([...activeRuns.values()].map(run => run.index));
         const freeTargets = targets.filter(index => !busyAgents.has(index));
         const skippedBusy = targets.filter(index => busyAgents.has(index));
@@ -1086,6 +1148,7 @@
             return;
         }
 
+        if (queuedId && (projectId !== activeId || executionMode.value !== 'cli' || workFolder !== effectiveProjectFolder(activeProject()))) return false;
         const permissionMode = cliPermission.value;
         if (permissionMode === 'write' && !workFolder) {
             announce('写入任务需要先关联项目文件夹。');
@@ -1149,6 +1212,12 @@
 
         try {
             workspace = await store.update(state => {
+                if (queuedId) {
+                    const queue = state.projects.find(p=>p.id===projectId)?.taskQueue;
+                    const pos = queue?.findIndex(t=>t.id===queuedId);
+                    if (!(pos >= 0)) throw new Error('队列已变化');
+                    queue.splice(pos,1);
+                }
                 for (const job of jobs.toReversed()) {
                     const rec = {
                         id: job.itemId, runId: job.runId, projectId, agent: job.agent,
@@ -1270,6 +1339,7 @@
                 announce(`并行会诊结束：${okCount}/${results.length} 位成员已完成回执。`);
             }
         })();
+        return true;
     }
 
     async function handoff(event) {
@@ -1277,9 +1347,44 @@
         event.stopImmediatePropagation();
         const text = editor.value.trim();
         if (!text) return;
-        const { targets, draft } = parseTargets(text);
         const project = activeProject();
         const projectId = project.id;
+        const isDotPanel = Boolean(byId('workspace')?.classList.contains('is-dot-chat'));
+
+        if (isDotPanel) {
+            if (appDispatching) return;
+            appDispatching = true;
+            const send = compose.querySelector('.send');
+            send.disabled = true;
+            try {
+                const workFolder = effectiveProjectFolder(project);
+                let sharedContext = '';
+                if (includeContext.checked && workFolder) {
+                    const ctxRes = await request('projectContext', { folder: workFolder });
+                    if (ctxRes.ok && ctxRes.context) sharedContext = ctxRes.context;
+                }
+                const payloadText = sharedContext ? `${sharedContext}\n\n[当前任务]\n${text}` : text;
+                const result = await request('open', { agent: 'dot', draft: payloadText });
+                announce(result.status ?? '');
+                if (result.ok) {
+                    flashTransfer(1, 1);
+                    const item = { id: crypto.randomUUID(), projectId, agent: 'dot', task: text, mode: result.mode || 'draft', at: Date.now() };
+                    try {
+                        workspace = await store.update(state => state.handoffs.unshift(item));
+                        if (activeId === projectId && editor.value.trim() === text) editor.value = '';
+                        renderRecords();
+                    } catch {
+                        announce((result.status ?? '') + ' 交接记录保存失败，任务文字保留在输入框。');
+                    }
+                }
+            } finally {
+                appDispatching = false;
+                send.disabled = false;
+            }
+            return;
+        }
+
+        const { targets, draft } = parseTargets(text);
         if (!draft) { announce('请补充要交给成员的任务。'); editor.focus(); return; }
 
         if (executionMode.value === 'cli') {
@@ -1345,7 +1450,42 @@
         });
         syncSkyBtn(window.tetraOrbitControl?.constellations);
     }
-    byId('rescan').onclick = () => void refreshConnections();
+    byId('mediaInfo').onclick=async()=>{
+        const project=activeId;
+        const result=await request('pickMedia');
+        if(project!==activeId)return;
+        if(!result.ok)return projectStatus(result.status);
+        const text=editor.value+'\n[素材参数 · '+result.name+'，未附原文件]\n'+result.content;
+        if(text.length>(executionMode.value==='cli'?12000:4000))return projectStatus('超过草稿容量，原草稿已保留。');
+        editor.value=text;
+        editor.dispatchEvent(new Event('input',{bubbles:true}));
+        projects.close();editor.focus();
+    };
+    byId('openCodeDesk').onclick = async () => {
+        const result=await request('openCodeDesk',{folder:effectiveProjectFolder(activeProject())});
+        if (!result.ok) projectStatus(result.status);
+    };
+    const daily=byId('autoUpdateCheck');
+    daily.checked=localStorage.getItem('tetra-check-stable')==='1';
+    daily.onchange=()=>localStorage.setItem('tetra-check-stable',daily.checked?'1':'0');
+    async function checkStable(download=false){
+        const update=byId('getStable');
+        update.disabled=byId('checkStable').disabled=true;
+        try{
+            byId('stableInfo').textContent='正在连接 GitHub…';
+            const res=await request(download?'downloadUpdate':'checkUpdates');
+            byId('stableInfo').textContent=res.status;
+            if(res.ok){
+                localStorage.setItem('tetra-check-time',String(Date.now()));
+                update.hidden=!res.newer;
+                if(res.newer)announce(res.status+'，请在桌面连接中下载。');
+            }
+        } finally{update.disabled=byId('checkStable').disabled=false;}
+    }
+    byId('checkStable').onclick=()=>checkStable();
+    byId('getStable').onclick=()=>checkStable(true);
+    if(daily.checked && Date.now()-Number(localStorage.getItem('tetra-check-time'))>86400000)void checkStable();
+    byId('rescan').onclick = () => { pingResults.clear(); void refreshConnections(); };
     byId('closeConnections').onclick = () => modal.close();
     const saveCliSettingsBtn = byId('saveCliSettings');
     if (saveCliSettingsBtn) saveCliSettingsBtn.onclick = async () => {
@@ -1497,7 +1637,8 @@
             if (result.ok && result.data) {
                 workspace = await store.replace(JSON.parse(result.data), false);
                 activeId = workspace.activeId;
-                showCapacity(result.data);
+                if (result.recovered) announce('工作区文件异常，已读取上一份有效备份，请核对最近修改。');
+            showCapacity(result.data);
                 projectDrafts.clear();
                 receiptDrafts.clear();
                 editor.value = '';

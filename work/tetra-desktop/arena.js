@@ -437,6 +437,10 @@
             for (const item of list) {
                 const slot = target.slots.find(s => s.agent === item.agent);
                 if (slot) {
+                    if (slot.testResult && (!item.snapshot || item.truncated || slot.testResult.snapshot !== item.snapshot)) {
+                        slot.testResult.ok = false;
+                        slot.testResult.summary = '测试已过期，请重测';
+                    }
                     slot.diffStats = {
                         files: (item.files ?? []).length,
                         additions: item.totalAdditions ?? 0,
@@ -464,6 +468,8 @@
         setStatus(`正在对 ${arena.slots.length} 个竞技槽位统一运行测试：${command}…`);
         render();
         try {
+            const before = await refreshDiffs(arena, true);
+            if (!before.length) return setStatus('无法读取测试前快照。', true);
             const res = await desktop.request('arenaRunTests', {
                 folder,
                 command,
@@ -473,17 +479,22 @@
                 setStatus(res.status || '统一测试启动失败。', true);
                 return;
             }
+            const after = await refreshDiffs(arena, true);
             await mutateArena(arena.arenaId, target => {
                 target.lastTestCommand = command;
                 for (const r of (res.results ?? [])) {
                     const slot = target.slots.find(s => s.agent === r.agent);
                     if (slot) {
+                        const start = before.find(d => d.agent === r.agent);
+                        const end = after.find(d => d.agent === r.agent);
+                        const valid = start?.snapshot && !start.truncated && !end?.truncated && start.snapshot === end?.snapshot;
                         slot.testResult = {
-                            ok: Boolean(r.ok),
+                            snapshot: valid ? start.snapshot : null,
+                            ok: Boolean(valid && r.ok),
                             exitCode: r.exitCode,
                             durationMs: r.durationMs,
                             timedOut: Boolean(r.timedOut),
-                            summary: r.summary,
+                            summary: valid ? r.summary : '无法验证测试快照，请重测',
                             output: String(r.output ?? '').slice(0, 6000)
                         };
                     }
@@ -508,40 +519,25 @@
         setStatus(`正在汇总测试结果与并排 Diff，并交由 ${agentName(reviewer)} 进行指定评审…`);
         render();
         try {
-            let diffs = diffCache.get(arena.arenaId);
-            if (!diffs || !diffs.length) {
-                diffs = await refreshDiffs(arena, true);
-            }
-            const diffByAgent = new Map((diffs ?? []).map(d => [d.agent, d]));
-            const lines = [
-                `[隔离竞技评审] 竞技场 ${arena.arenaId}`,
-                `原始任务：${arena.task}`,
-                focus ? `评审重点：${focus}` : '',
-                '',
-                '各成员方案、统一测试与 Diff 摘要：'
-            ].filter(x => x !== undefined);
-
-            const perSlotPatchCap = Math.max(800, Math.floor(6800 / Math.max(1, arena.slots.length)));
-            for (const slot of arena.slots) {
-                const d = diffByAgent.get(slot.agent);
-                const t = slot.testResult;
-                lines.push(`\n=== 候选成员：${agentName(slot.agent)} (${slot.branch}) ===`);
-                lines.push(`统一测试：${t ? `${t.ok ? '通过' : '失败'} (${t.summary})` : '尚未运行统一测试'}`);
-                if (t?.output) lines.push(`测试日志摘要：${t.output.slice(0, 420)}`);
-                if (d) {
-                    const fileList = (d.files ?? []).map(f => `${f.status} ${f.path} (+${f.additions}/-${f.deletions})`).join(', ');
-                    lines.push(`代码改动：${fileList || '无改动'}`);
-                    if (d.patch) {
-                        lines.push('Patch 片段：');
-                        lines.push(d.patch.slice(0, perSlotPatchCap));
-                    }
-                }
-            }
-            lines.push('\n请对比每个候选方案的正确性、测试结果、代码简洁度与风险，明确给出推荐采纳的胜出成员与理由。');
-            const reviewPrompt = lines.join('\n').slice(0, 11500);
-
+            const diffs = await refreshDiffs(arena, true);
+            let reviewPrompt;
+            try {
+                const sections = arena.slots.map(slot => {
+                    const d = diffs.find(item => item.agent === slot.agent);
+                    if (!d?.snapshot || d.truncated) throw new Error('候选 Diff 缺失或被截断，请检查后重试。');
+                    const t = slot.testResult;
+                    const state = !t ? '尚未运行统一测试' : t.snapshot !== d.snapshot ? '测试已过期' : t.ok ? '通过' : '失败';
+                    return {
+                        label: `=== 候选成员：${agentName(slot.agent)} (${slot.branch}) ===\n统一测试：${state} · ${d.files.length} 个文件`,
+                        body: [t?.snapshot === d.snapshot && t.output ? '测试日志摘录：' + t.output.slice(-220) : '', d.patch || '无改动'].join('\n')
+                    };
+                });
+                reviewPrompt = composeContext(`[隔离竞技评审] ${arena.arenaId}\n原始任务：${arena.task}\n评审重点：${focus}`,
+                    sections, '请对比每个候选方案的正确性、测试结果、代码简洁度与风险，给出推荐采纳的胜出成员与理由。证据不足时不要判胜。',
+                    execMode === 'app' ? 3900 : 11500);
+            } catch (error) { return setStatus(error.message, true); }
             if (execMode === 'app') {
-                const openRes = await desktop.request('open', { agent: reviewer, draft: reviewPrompt.slice(0, 3900) });
+                const openRes = await desktop.request('open', { agent: reviewer, draft: reviewPrompt });
                 await mutateArena(arena.arenaId, target => {
                     target.review = {
                         reviewer,
@@ -612,7 +608,11 @@
 
     async function handleAdopt(arena, slot) {
         if (busyAction || arena.cleanedAt) return;
-        const diff = (diffCache.get(arena.arenaId) ?? []).find(d => d.agent === slot.agent);
+        const diff = (await refreshDiffs(arena, true)).find(d => d.agent === slot.agent);
+        if (!diff?.snapshot || diff.truncated) return setStatus('无法核实完整差异，已停止采纳。', true);
+        const test = slot.testResult;
+        const warning = !test ? '尚未测试' : test.snapshot !== diff.snapshot ? '测试已过期' : !test.ok ? '测试失败' : '';
+        if (warning && !confirm(warning + '，仍要强制采纳吗？')) return;
         const fileCount = diff ? diff.files.length : (slot.diffStats?.files ?? '若干');
         const autoCommitBox = byId('arenaAutoCommit');
         const autoCommit = autoCommitBox ? autoCommitBox.checked : true;
@@ -632,6 +632,7 @@
                 slotPath: slot.path,
                 baseCommit: arena.baseCommit,
                 baseBranch: arena.baseBranch,
+                expectedSnapshot: diff.snapshot,
                 autoCommit
             });
             if (!res.ok) {

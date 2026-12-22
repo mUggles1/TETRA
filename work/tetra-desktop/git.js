@@ -235,6 +235,7 @@
     }
 
     async function refresh(message = '') {
+        byId('remoteOutput').textContent='';
         const project = desktop.project;
         const key = projectKey(project);
         const token = ++refreshId;
@@ -316,6 +317,27 @@
     document.addEventListener('tetra-window-activated', () => {
         if (dialog.open && !panel.hidden && !loading && !mutating) void refresh();
     });
+    byId('resolveInEditor').onclick=()=>byId('openCodeDesk').click();
+    for(const b of panel.querySelectorAll('[data-remote]')){
+        b.type='button';
+        b.onclick=async()=>{
+            if(loading||mutating||!snapshot)return;
+            const action=b.dataset.remote;
+            const data={action,branch:snapshot.branch,folder:desktop.project.folder,checkout:snapshot.checkout};
+            if(action==='history'||action==='pr'){
+                const result=await desktop.request('gitRemote',data);
+                if(data.checkout!==snapshot?.checkout)return;
+                const box=byId('remoteOutput');
+                if(!result.ok){box.textContent=result.status;return;}
+                if(result.url){
+                    box.textContent=result.url;
+                    await desktop.request('copyText',{text:result.url});
+                } else box.textContent=(result.conflicts?'冲突文件：\n'+result.conflicts+'\n':'')+result.history;
+            } else if(confirm(action+' · '+snapshot.checkout+' ↔ origin/'+snapshot.branch+'，确认执行？')){
+                await mutate('gitRemote',data);
+            }
+        };
+    }
     byId('gitRefresh').onclick = () => void refresh();
     worktree.onchange = () => {
         rememberCheckout(projectKey(desktop.project), worktree.value);

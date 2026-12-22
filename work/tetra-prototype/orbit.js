@@ -380,11 +380,13 @@
     let waveTime = -Infinity, waveActive = false, signals = [];
     let starTime = -Infinity, starCamera = null, starWidth = 0, starHeight = 0;
     const visibleStars = [];
+    let visibleCount = 0;
     let width = 0, height = 0, dpr = 1;
     let viewport, view, viewTransition = null, cameraReset = null;
     let orbitAngle = 0, focused = false, reading = false;
-    let selected = -1, hovered = -1, activeFlows = [], points = [], pointer = null;
+    let selected = -1, hovered = -1, dotHovered = false, activeFlows = [], points = [], pointer = null;
     let focusTarget = -1;
+    let dotAngle = 0.68, dotState = null;
     let frameRequest = 0, lastTime = 0, clock = 0, surfaceClock = 0;
     const shootingStars = [];
     let nextMeteorAt = 2400;
@@ -406,6 +408,13 @@
       ];
     }
 
+    function hitDotAt(clientX, clientY) {
+      if (!dotState || !dotState.clickable) return false;
+      const rect = canvas.getBoundingClientRect();
+      const x = clientX - rect.left, y = clientY - rect.top;
+      return Math.hypot(x - dotState.x, y - dotState.y) <= Math.max(dotState.r + 11, 18);
+    }
+
     function hitPlanetAt(clientX, clientY) {
       const rect = canvas.getBoundingClientRect();
       const x = clientX - rect.left, y = clientY - rect.top;
@@ -415,7 +424,7 @@
 
     function syncCursor() {
       if (pointer?.moved) canvas.style.cursor = 'grabbing';
-      else if (hovered >= 0) canvas.style.cursor = 'pointer';
+      else if (dotHovered || hovered >= 0) canvas.style.cursor = 'pointer';
       else canvas.style.cursor = 'grab';
     }
 
@@ -458,7 +467,8 @@
       const changed = width !== w || height !== h;
       width = w;
       height = h;
-      dpr = Math.min(devicePixelRatio || 1, 1.6);
+      // Keep the background canvas under five megapixels on high-DPI monitors.
+      dpr = Math.min(devicePixelRatio || 1, 1.6, Math.sqrt(5000000 / Math.max(1, w * h)));
       const pixelWidth = Math.round(w * dpr), pixelHeight = Math.round(h * dpr);
       if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
       if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
@@ -811,8 +821,289 @@
       }
     }
 
+    // 哈基米 (0)：星球顶部全息紫粉猫耳朵（含全息扫描纹与偶发轻盈抖耳）
+    function drawHoloCatEars(p) {
+      const { x, y, r } = p;
+      const hot = selected === 0 || hovered === 0;
+      const pulse = reducedMotion ? 0.5 : (0.5 + 0.5 * Math.sin(surfaceClock * 0.0032));
+      // 每 ~4.6 秒右耳轻抖一次，增加生命感
+      const twitchCycle = reducedMotion ? 0 : (surfaceClock % 4600);
+      const twitch = twitchCycle < 360 ? Math.sin((twitchCycle / 360) * Math.PI * 2) * 0.095 : 0;
+
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(x, y);
+        const baseAngle = side * 0.52 + (side === 1 ? twitch : 0);
+        ctx.rotate(baseAngle);
+
+        const baseY = -r * 0.88;
+        const tipY = -r * (hot ? 1.62 : 1.56);
+        const halfW = r * 0.34;
+        const tipShift = side * r * 0.08;
+
+        // 外耳全息渐变填充
+        const fillGrad = ctx.createLinearGradient(0, baseY, tipShift, tipY);
+        fillGrad.addColorStop(0, `rgba(183, 148, 255, ${hot ? 0.34 : 0.22})`);
+        fillGrad.addColorStop(0.65, `rgba(232, 176, 255, ${hot ? 0.26 : 0.14})`);
+        fillGrad.addColorStop(1, `rgba(255, 224, 255, ${hot ? 0.42 : 0.26})`);
+
+        ctx.beginPath();
+        ctx.moveTo(-halfW, baseY);
+        ctx.quadraticCurveTo(-halfW * 0.52, baseY - r * 0.38, tipShift, tipY);
+        ctx.quadraticCurveTo(halfW * 0.52, baseY - r * 0.38, halfW, baseY);
+        ctx.quadraticCurveTo(0, baseY - r * 0.08, -halfW, baseY);
+        ctx.closePath();
+        ctx.fillStyle = fillGrad;
+        ctx.fill();
+
+        // 外耳全息霓虹辉光描边
+        ctx.strokeStyle = `rgba(183, 148, 255, ${0.32 + pulse * 0.18 + (hot ? 0.22 : 0)})`;
+        ctx.lineWidth = 3.4;
+        ctx.stroke();
+        ctx.strokeStyle = hot ? '#f4e6ff' : '#d8beff';
+        ctx.lineWidth = 1.35;
+        ctx.stroke();
+
+        // 内耳全息柔粉三角
+        const inBaseY = baseY - r * 0.06;
+        const inTipY = tipY + r * 0.22;
+        const inHalfW = halfW * 0.56;
+        ctx.beginPath();
+        ctx.moveTo(-inHalfW, inBaseY);
+        ctx.quadraticCurveTo(-inHalfW * 0.42, inBaseY - r * 0.24, tipShift * 0.72, inTipY);
+        ctx.quadraticCurveTo(inHalfW * 0.42, inBaseY - r * 0.24, inHalfW, inBaseY);
+        ctx.closePath();
+        ctx.fillStyle = `rgba(255, 172, 232, ${hot ? 0.34 : 0.20})`;
+        ctx.fill();
+        ctx.strokeStyle = `rgba(255, 198, 244, ${hot ? 0.85 : 0.56})`;
+        ctx.lineWidth = 0.95;
+        ctx.stroke();
+
+        // 精细水平全息扫描线
+        ctx.strokeStyle = `rgba(220, 206, 255, ${0.24 + pulse * 0.14})`;
+        ctx.lineWidth = 0.75;
+        for (const frac of [0.28, 0.52, 0.74]) {
+          const sy = baseY + (tipY - baseY) * frac;
+          const sw = halfW * (1 - frac * 0.82);
+          ctx.beginPath();
+          ctx.moveTo(tipShift * frac - sw, sy);
+          ctx.lineTo(tipShift * frac + sw, sy);
+          ctx.stroke();
+        }
+
+        // 耳尖星芒光点
+        point(ctx, tipShift, tipY, hot ? 3.4 : 2.5, 'rgba(244, 198, 255, 0.42)');
+        point(ctx, tipShift, tipY, hot ? 1.65 : 1.25, '#fff4ff');
+        ctx.restore();
+      }
+    }
+
+    // 大小姐 (3)：星球上方全息悬浮小王冠（暖金线框 + 三颗星钻光点 + 磁浮微呼吸）
+    function drawHoloCrown(p) {
+      const { x, y, r } = p;
+      const hot = selected === 3 || hovered === 3;
+      const pulse = reducedMotion ? 0.5 : (0.5 + 0.5 * Math.sin(surfaceClock * 0.0026 + 1.1));
+      const floatY = reducedMotion ? 0 : Math.sin(surfaceClock * 0.0022) * 2.1;
+
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(0.08);
+
+      const baseY = -r * 1.15 - floatY - (hot ? 1.8 : 0);
+      const halfW = r * 0.52;
+      const midPeakY = baseY - r * 0.56;
+      const sidePeakY = baseY - r * 0.41;
+      const valleyY = baseY - r * 0.21;
+
+      // 底部悬浮投影微光弧
+      ctx.beginPath();
+      ctx.ellipse(0, baseY + r * 0.05, halfW * 0.88, r * 0.10, 0, 0, tau);
+      ctx.strokeStyle = `rgba(255, 192, 122, ${0.26 + pulse * 0.18})`;
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+
+      // 三尖王冠轮廓与全息填充
+      const fillGrad = ctx.createLinearGradient(0, baseY, 0, midPeakY);
+      fillGrad.addColorStop(0, `rgba(255, 160, 104, ${hot ? 0.34 : 0.22})`);
+      fillGrad.addColorStop(0.6, `rgba(255, 206, 136, ${hot ? 0.26 : 0.14})`);
+      fillGrad.addColorStop(1, `rgba(255, 240, 196, ${hot ? 0.44 : 0.28})`);
+
+      ctx.beginPath();
+      ctx.moveTo(-halfW * 0.86, baseY);
+      ctx.lineTo(-halfW, sidePeakY);
+      ctx.lineTo(-halfW * 0.40, valleyY);
+      ctx.lineTo(0, midPeakY);
+      ctx.lineTo(halfW * 0.40, valleyY);
+      ctx.lineTo(halfW, sidePeakY);
+      ctx.lineTo(halfW * 0.86, baseY);
+      ctx.quadraticCurveTo(0, baseY + r * 0.11, -halfW * 0.86, baseY);
+      ctx.closePath();
+      ctx.fillStyle = fillGrad;
+      ctx.fill();
+
+      // 外发光 + 暖金全息线框
+      ctx.strokeStyle = `rgba(255, 168, 104, ${0.34 + pulse * 0.20 + (hot ? 0.22 : 0)})`;
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+      ctx.strokeStyle = hot ? '#fff1cf' : '#ffc88c';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      // 冠身内弧装饰与全息横纹
+      ctx.beginPath();
+      ctx.moveTo(-halfW * 0.78, baseY - r * 0.08);
+      ctx.quadraticCurveTo(0, baseY + r * 0.02, halfW * 0.78, baseY - r * 0.08);
+      ctx.strokeStyle = `rgba(255, 232, 184, ${hot ? 0.80 : 0.54})`;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+
+      // 中央菱形徽记
+      const gemY = baseY - r * 0.16;
+      const gemR = Math.max(2.0, r * 0.075);
+      ctx.beginPath();
+      ctx.moveTo(0, gemY - gemR * 1.25);
+      ctx.lineTo(gemR * 0.85, gemY);
+      ctx.lineTo(0, gemY + gemR * 1.25);
+      ctx.lineTo(-gemR * 0.85, gemY);
+      ctx.closePath();
+      ctx.fillStyle = '#ffecc4';
+      ctx.fill();
+
+      // 三颗冠尖星钻光点（中尖带微十字星芒）
+      const peaks = [
+        { px: -halfW, py: sidePeakY, pr: hot ? 1.8 : 1.4, main: false },
+        { px: 0, py: midPeakY, pr: hot ? 2.4 : 1.9, main: true },
+        { px: halfW, py: sidePeakY, pr: hot ? 1.8 : 1.4, main: false }
+      ];
+      for (const pk of peaks) {
+        point(ctx, pk.px, pk.py, pk.pr * 2.4, `rgba(255, 204, 134, ${0.36 + pulse * 0.22})`);
+        point(ctx, pk.px, pk.py, pk.pr, '#fff8e6');
+        if (pk.main) {
+          const arm = pk.pr * (2.6 + pulse * 1.0);
+          ctx.strokeStyle = `rgba(255, 244, 214, ${0.58 + pulse * 0.30})`;
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(pk.px - arm, pk.py);
+          ctx.lineTo(pk.px + arm, pk.py);
+          ctx.moveTo(pk.px, pk.py - arm);
+          ctx.lineTo(pk.px, pk.py + arm);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    // 大白龙 (1)：计算绕轨小卫星 Dot 的屏幕坐标与可点击态
+    function computeCodexDot(p) {
+      const { x, y, r } = p;
+      const tilt = 0.24;
+      const rx = r * 1.72;
+      const ry = rx * 0.36;
+      const ox = Math.cos(dotAngle) * rx;
+      const oy = Math.sin(dotAngle) * ry;
+      const ct = Math.cos(tilt), st = Math.sin(tilt);
+      const sx = x + ox * ct - oy * st;
+      const sy = y + ox * st + oy * ct;
+      const front = Math.sin(dotAngle) >= 0;
+      const dotR = clamp(r * 0.245, 6.2, 11.2);
+      const occluded = !front && Math.hypot(sx - x, sy - y) < r * 0.86;
+      return { x: sx, y: sy, r: dotR, front, clickable: !occluded, planetX: x, planetY: y, planetR: r };
+    }
+
+    function drawCodexDot(state) {
+      const { x, y, r } = state;
+      const pulse = reducedMotion ? 0.5 : (0.5 + 0.5 * Math.sin(surfaceClock * 0.0042));
+      const hot = dotHovered;
+
+      ctx.save();
+      // 柔和呼吸外光晕（OpenAI Dot 晶莹灵动感）
+      const haloR = r * (hot ? 2.85 : 2.25 + pulse * 0.24);
+      const halo = ctx.createRadialGradient(x, y, r * 0.2, x, y, haloR);
+      halo.addColorStop(0, hot ? 'rgba(186, 238, 255, 0.72)' : 'rgba(165, 224, 255, 0.44)');
+      halo.addColorStop(0.45, hot ? 'rgba(125, 190, 255, 0.34)' : 'rgba(129, 140, 248, 0.18)');
+      halo.addColorStop(1, 'rgba(99, 102, 241, 0)');
+      ctx.fillStyle = halo;
+      ctx.beginPath();
+      ctx.arc(x, y, haloR, 0, tau);
+      ctx.fill();
+
+      // 小卫星球体渐变
+      const body = ctx.createRadialGradient(x - r * 0.32, y - r * 0.34, r * 0.12, x, y, r);
+      body.addColorStop(0, '#ffffff');
+      body.addColorStop(0.38, '#dff6ff');
+      body.addColorStop(0.76, '#7dd3fc');
+      body.addColorStop(1, '#4f6ef7');
+      ctx.fillStyle = body;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, tau);
+      ctx.fill();
+
+      // 精细边缘亮圈
+      ctx.strokeStyle = hot ? '#ffffff' : 'rgba(230, 247, 255, 0.86)';
+      ctx.lineWidth = hot ? 1.45 : 1.0;
+      ctx.stroke();
+
+      // 悬停态：外圈全息锁定虚线环
+      if (hot) {
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(x, y, r + 5.5, 0, tau);
+        ctx.strokeStyle = 'rgba(186, 238, 255, 0.88)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+
+    function drawCodexDotLabel() {
+      if (!dotState || !dotState.clickable) return;
+      const { x, y, r } = dotState;
+      ctx.save();
+      if (dotHovered) {
+        const text = 'Dot · 点击对话';
+        ctx.font = '600 11px "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif';
+        const tw = ctx.measureText(text).width;
+        const padX = 9, boxH = 22, boxW = tw + padX * 2 + 10;
+        const bx = clamp(x - boxW / 2, 8, width - boxW - 8);
+        const by = Math.max(8, y - r - boxH - 9);
+        ctx.fillStyle = 'rgba(11, 18, 36, 0.92)';
+        ctx.strokeStyle = 'rgba(147, 218, 255, 0.68)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(bx, by, boxW, boxH, 999);
+        ctx.fill();
+        ctx.stroke();
+        point(ctx, bx + 11, by + boxH / 2, 3.1, '#7dd3fc');
+        ctx.fillStyle = '#eef8ff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, bx + 18, by + boxH / 2 + 0.5);
+      } else {
+        // 沿大白龙中心向外的径向深空侧摆放 Dot 标签，避免贴到星球亮面或挤到名牌
+        const dx = x - dotState.planetX;
+        const dy = y - dotState.planetY;
+        const len = Math.hypot(dx, dy) || 1;
+        const ux = dx / len;
+        const uy = dy / len;
+        const lx = x + ux * (r + 12);
+        const ly = y + uy * (r + 11);
+        ctx.font = '600 10.5px "Segoe UI Variable Text", "Segoe UI", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.lineJoin = 'round';
+        ctx.strokeStyle = 'rgba(4, 8, 18, 0.88)';
+        ctx.strokeText('Dot', lx, ly);
+        ctx.fillStyle = 'rgba(222, 244, 255, 0.92)';
+        ctx.fillText('Dot', lx, ly);
+      }
+      ctx.restore();
+    }
+
     function planetRing(p, front) {
       const { x, y, r, index } = p;
+      // 大肥鱼 (2)：保留专属冰蓝尘埃星环不变
       if (index === 2) {
         const radius = r * 2.16;
         ctx.save();
@@ -823,38 +1114,41 @@
         ctx.restore();
         return;
       }
-      const start = front ? 0 : Math.PI;
-      const end = start + Math.PI;
-      const tilt = [-.46, .28, -.30, -.36][index];
-      const rails = [[1.28, 1.50], [1.34, 1.46], [], [1.34]][index];
-      const squash = [0.38, 0.25, 0.34, 0.37][index];
-      for (const [i, rail] of rails.entries()) {
-        if ((index === 0 || index === 1) && i === rails.length - 1) ctx.setLineDash(index === 1 ? [14, 5, 3, 5] : [8, 4, 2, 4]);
+      // 大白龙 (1)：专属小卫星 Dot 轨道 + 按前后半圈自然遮挡绘制 Dot
+      if (index === 1) {
+        const start = front ? 0 : Math.PI;
+        const end = start + Math.PI;
+        const tilt = 0.24;
+        const rx = r * 1.72, ry = rx * 0.36;
+        ctx.save();
+        ctx.setLineDash(front ? [10, 5, 2, 5] : [6, 6]);
         ctx.beginPath();
-        ctx.ellipse(x, y, r * rail, r * rail * squash, tilt, start, end);
-        ctx.strokeStyle = colors[index] + (front ? (i % 2 ? '84' : 'bf') : '3e');
-        ctx.lineWidth = i === 0 ? 1.15 : .92;
+        ctx.ellipse(x, y, rx, ry, tilt, start, end);
+        ctx.strokeStyle = front
+          ? (dotHovered ? 'rgba(165, 228, 255, 0.78)' : 'rgba(220, 236, 255, 0.52)')
+          : 'rgba(200, 220, 255, 0.22)';
+        ctx.lineWidth = dotHovered ? 1.25 : 0.95;
         ctx.stroke();
         ctx.setLineDash([]);
+        ctx.restore();
+        if (dotState && dotState.front === front) drawCodexDot(dotState);
+        return;
       }
-      // 哈基米微光伴星 & 大小姐熔岩星尘点（按前后半圈自然遮挡）
-      if (index === 0 || index === 3) {
-        const theta = ((surfaceClock / (index === 0 ? 9200 : 11800)) + (index === 0 ? .8 : 2.4)) % tau;
-        const isFront = Math.sin(theta) >= 0;
-        if (isFront === front) {
-          const rx = r * (index === 0 ? 1.50 : 1.34);
-          const ry = rx * squash;
-          const ox = Math.cos(theta) * rx, oy = Math.sin(theta) * ry;
-          const ct = Math.cos(tilt), st = Math.sin(tilt);
-          const sx = x + ox * ct - oy * st, sy = y + ox * st + oy * ct;
-          point(ctx, sx, sy, index === 0 ? 3.8 : 3.2, colors[index] + '44');
-          point(ctx, sx, sy, index === 0 ? 1.7 : 1.45, index === 0 ? '#f0e6ff' : '#ffe0b5');
-        }
-      }
+      // 哈基米 (0) 与 大小姐 (3)：仅保留极克制微光基环，突出各自全息猫耳与全息王冠挂件
+      const start = front ? 0 : Math.PI;
+      const end = start + Math.PI;
+      const tilt = index === 0 ? -.38 : -.32;
+      const squash = 0.34;
+      ctx.beginPath();
+      ctx.ellipse(x, y, r * 1.28, r * 1.28 * squash, tilt, start, end);
+      ctx.strokeStyle = colors[index] + (front ? '46' : '1f');
+      ctx.lineWidth = 0.85;
+      ctx.stroke();
     }
 
     function drawPlanet(p) {
       const { x, y, r, index } = p, color = colors[index];
+      if (index === 1) dotState = computeCodexDot(p);
       planetRing(p, false);
       const margin = r * 1.016;
       const image = textures[index](surfaceClock);
@@ -862,6 +1156,8 @@
       // 柔和大气边缘微光
       ellipse(ctx, x, y, r + .6, r + .6, 0, color + '8c', .95);
       planetRing(p, true);
+      if (index === 0) drawHoloCatEars(p);
+      else if (index === 3) drawHoloCrown(p);
       if (selected === index) {
         // 选中态：精密 4 段仪盘锁定准星弧
         const rot = reducedMotion ? 0 : surfaceClock * 0.00028;
@@ -916,7 +1212,7 @@
       starCamera = camera.right;
       starWidth = width;
       starHeight = height;
-      visibleStars.length = 0;
+      visibleCount = 0;
       const { right, up, depth } = camera;
       const radius = Math.hypot(width, height) * .64;
       const cx = width * .5, cy = height * .5;
@@ -929,14 +1225,17 @@
         const sx = cx + (dx * right[0] + dy * right[1] + dz * right[2]) * radius;
         const sy = cy - (dx * up[0] + dy * up[1] + dz * up[2]) * radius;
         if (sx < -8 || sx > width + 8 || sy < -8 || sy > height + 8) continue;
-        visibleStars.push({ star, sx, sy, z });
+        const slot = visibleStars[visibleCount] ??= {};
+        slot.star = star; slot.sx = sx; slot.sy = sy; slot.z = z;
+        visibleCount++;
       }
     }
 
     function drawAmbientSpace(centerPoint) {
       const t = surfaceClock / 1000;
       projectStars(t);
-      for (const { star, sx, sy, z } of visibleStars) {
+      for (let i = 0; i < visibleCount; i++) {
+        const { star, sx, sy, z } = visibleStars[i];
         const twinkle = reducedMotion ? 1 : (.64 + .36 * Math.sin(t * star.speed + star.phase));
         const a = star.alpha * twinkle * clamp((z + .15) * 1.15, 0, 1);
         ctx.globalAlpha = a;
@@ -1099,7 +1398,9 @@
         return;
       }
       const interval = 1000 / fps;
-      nextFrameAt = now + interval;
+      // Preserve fractional timing across 90/120/144 Hz refresh intervals.
+      nextFrameAt = interactive || nextFrameAt > now + 1 || nextFrameAt < now - interval
+        ? now + interval : nextFrameAt + interval;
       const dt = lastTime ? Math.min(120, now - lastTime) : 0;
       lastTime = now;
       clock += dt;
@@ -1109,6 +1410,7 @@
       }
       if (!reducedMotion) {
         orbitAngle = (orbitAngle + dt * (focused ? 0.000004 : reading ? 0.000012 : 0.000035)) % tau;
+        if (!dotHovered) dotAngle = (dotAngle + dt * (tau / 13500)) % tau;
       }
       if (cameraReset) {
         const { from, start } = cameraReset;
@@ -1187,6 +1489,7 @@
         } else if (layer.depth <= 0) foreground.push(layer);
       }
       drawRingSegments(foreground);
+      drawCodexDotLabel();
       positionLabels(labels, points, width, height, clock, reducedMotion);
       if (!reducedMotion || viewTransition || cameraReset) request();
     }
@@ -1259,11 +1562,14 @@
       if (pointer) return;
       const rect = canvas.getBoundingClientRect();
       hoverPointer = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      const hit = hitPlanetAt(e.clientX, e.clientY);
+      const overDot = hitDotAt(e.clientX, e.clientY);
+      const hit = overDot ? null : hitPlanetAt(e.clientX, e.clientY);
       const next = hit ? hit.index : -1;
-      if (next !== hovered) {
+      if (overDot !== dotHovered || next !== hovered) {
+        dotHovered = overDot;
         hovered = next;
         syncCursor();
+        nextFrameAt = 0;
         request();
       } else if (constellationsEnabled) {
         nextFrameAt = 0;
@@ -1272,8 +1578,9 @@
     });
     canvas.addEventListener('pointerleave', () => {
       hoverPointer = null;
-      if (hovered !== -1) {
+      if (hovered !== -1 || dotHovered) {
         hovered = -1;
+        dotHovered = false;
         syncCursor();
         request();
       } else if (constellationsEnabled) {
@@ -1281,10 +1588,15 @@
       }
     });
     canvas.addEventListener('dblclick', e => {
-      if (hitPlanetAt(e.clientX, e.clientY)) return;
+      if (hitDotAt(e.clientX, e.clientY) || hitPlanetAt(e.clientX, e.clientY)) return;
       resetCamera();
     });
     canvas.addEventListener('contextmenu', e => {
+      if (hitDotAt(e.clientX, e.clientY)) {
+        e.preventDefault();
+        document.dispatchEvent(new CustomEvent('tetra-open-dot', { detail: { x: e.clientX, y: e.clientY } }));
+        return;
+      }
       const hit = hitPlanetAt(e.clientX, e.clientY);
       if (!hit) return;
       e.preventDefault();
@@ -1297,8 +1609,12 @@
       if (pointer?.id !== e.pointerId) return;
       movePointer(e);
       if (!pointer.moved) {
-        const hit = hitPlanetAt(e.clientX, e.clientY);
-        if (hit) onPick(hit.index);
+        if (hitDotAt(e.clientX, e.clientY)) {
+          document.dispatchEvent(new CustomEvent('tetra-open-dot', { detail: { x: e.clientX, y: e.clientY } }));
+        } else {
+          const hit = hitPlanetAt(e.clientX, e.clientY);
+          if (hit) onPick(hit.index);
+        }
       }
       pointer = null;
       syncCursor();
@@ -1306,7 +1622,7 @@
     window.addEventListener('pointercancel', e => {
       if (pointer?.id === e.pointerId) { pointer = null; syncCursor(); }
     });
-    window.addEventListener('blur', () => { windowActive = false; syncRendering(); pointer = null; hovered = -1; syncCursor(); });
+    window.addEventListener('blur', () => { windowActive = false; syncRendering(); pointer = null; hovered = -1; dotHovered = false; syncCursor(); });
     canvas.parentElement.addEventListener('wheel', e => {
       e.preventDefault();
       cameraReset = null;
@@ -1351,6 +1667,11 @@
       get projectedPlanets() {
         const rect = canvas.getBoundingClientRect();
         return points.map(({ index, x, y }) => ({ index, x: rect.left + x, y: rect.top + y }));
+      },
+      get projectedDot() {
+        if (!dotState) return null;
+        const rect = canvas.getBoundingClientRect();
+        return { x: rect.left + dotState.x, y: rect.top + dotState.y, r: dotState.r, clickable: dotState.clickable, front: dotState.front };
       },
       toggleConstellations,
       get constellations() { return constellationsEnabled; },

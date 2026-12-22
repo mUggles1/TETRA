@@ -251,6 +251,35 @@ i svg { width:18px; height:18px; stroke:currentColor; stroke-width:1.65; fill:no
 .panel-badge-avatar {
   width:100%; height:100%; object-fit:contain; border-radius:8px;
 }
+.panel-badge[data-kind="dot"] {
+  background: radial-gradient(circle at 50% 40%, rgba(125, 211, 252, 0.24), rgba(10, 14, 28, 0.96));
+  border: 1.5px solid rgba(125, 211, 252, 0.56);
+  box-shadow: 0 0 18px rgba(125, 211, 252, 0.30);
+}
+.dot-orb {
+  display: block; width: 18px; height: 18px; border-radius: 50%;
+  background: radial-gradient(circle at 34% 32%, #ffffff 0%, #dff6ff 36%, #7dd3fc 74%, #4f6ef7 100%);
+  box-shadow: 0 0 12px rgba(125, 211, 252, 0.72), inset 0 0 4px rgba(255, 255, 255, 0.85);
+}
+.dot-orb-lg {
+  width: 44px; height: 44px;
+  box-shadow: 0 0 28px rgba(125, 211, 252, 0.75), 0 0 56px rgba(99, 102, 241, 0.38);
+}
+.empty-dot-orb {
+  width: 82px; height: 82px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 50%, rgba(125, 211, 252, 0.20), rgba(10, 14, 28, 0.92) 72%);
+  border: 1px dashed rgba(125, 211, 252, 0.44);
+}
+.dot-launch-btn {
+  width: auto !important; text-align: center !important; padding: 7px 14px !important;
+  color: #dff6ff !important; border-color: rgba(125, 211, 252, 0.42) !important;
+  background: rgba(125, 211, 252, 0.12) !important;
+}
+.dot-launch-btn:hover { background: rgba(125, 211, 252, 0.22) !important; }
+.dot-msg-avatar {
+  width: 34px; height: 34px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(12, 18, 34, 0.92); border: 1px solid rgba(125, 211, 252, 0.44);
+}
 .panel-badge[data-kind="group"] {
   width:36px; height:36px; border-radius:11px; padding:1.5px;
   background: conic-gradient(from 210deg, #b794ff, #f2f6ff, #669bff, #ffa068, #b794ff);

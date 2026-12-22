@@ -14,6 +14,11 @@ internal sealed partial class TetraWindow
         }
         try
         {
+            using(var desk=new CodeDesk(Directory.CreateTempSubdirectory("tetra-desk-").FullName)){
+                desk.Show(this);
+                await desk.CheckAsync();
+                desk.Close();
+            }
             await browser.ExecuteScriptAsync("document.getElementById('desktopConnections')?.click()");
             string content = "{}";
             for (int attempt = 0; attempt < 25; attempt++)
@@ -34,6 +39,22 @@ internal sealed partial class TetraWindow
                     report.RootElement.TryGetProperty("ok", out var ok) && ok.GetBoolean()) break;
             }
             int? captionColor = WindowFrame.ReadCaption(Handle);
+            await WaitForUi("document.querySelectorAll('.route-capabilities').length === 4");
+            await browser.ExecuteScriptAsync("document.querySelector('.connection-card[data-agent=dsh] .desktop-only').click()");
+            await WaitForUi("document.querySelector('.ping-cli-btn[data-agent=dsh]').disabled && window.tetraDesktop.latest.desktopOnly.includes('dsh')");
+            await browser.ExecuteScriptAsync("document.querySelector('.connection-card[data-agent=dsh] .desktop-only').click()");
+            await WaitForUi("!window.tetraDesktop.latest.desktopOnly.includes('dsh')");
+            await browser.ExecuteScriptAsync("""
+                document.getElementById('resourceCenter').open=true;
+                document.getElementById('costBudget').value='0.01';
+                document.getElementById('refreshCosts').click();
+                """);
+            await WaitForUi("document.querySelectorAll('#costRows label').length===4 && window.tetraCosts.warn('claude') && !window.tetraCosts.warn('codex')");
+            await browser.ExecuteScriptAsync("""
+                document.getElementById('costBudget').value='';
+                document.getElementById('costBudget').dispatchEvent(new Event('change'));
+                document.getElementById('resourceCenter').open=false;
+                """);
             // 验证桌面连接弹窗的 CLI 超时/模型保存与连通性探活（自检模式不发外部网络请求）
             await browser.ExecuteScriptAsync("""
                 document.getElementById('cliTimeoutInput').value = '240';
@@ -63,6 +84,37 @@ internal sealed partial class TetraWindow
                 await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, focusPreview);
             await browser.ExecuteScriptAsync("document.getElementById('openChat').click()");
             await WaitForUi("!document.getElementById('panelBadge').hidden && document.getElementById('panelBadge').dataset.kind === 'group' && document.querySelectorAll('#panelBadge .panel-badge-mini').length === 4");
+            var perf = await browser.ExecuteScriptAsync("""
+                (() => {
+                    const prior = window.TetraMessageSource;
+                    const box = document.getElementById('messages');
+                    const rows = Array.from({length:800}, (_,i)=>({from:null,text:'entry-'+i}));
+                    function draw(n) {
+                        window.TetraMessageSource = () => rows.slice(-n);
+                        document.dispatchEvent(new Event('tetra-handoffs-changed'));
+                        void box.scrollHeight;
+                    }
+                    try {
+                        const start = performance.now();
+                        draw(800);
+                        const firstMs = performance.now()-start;
+                        const first = box.querySelectorAll('.mine').length;
+                        for(let i=0;i<9;i++) box.querySelector('.history-more')?.click();
+                        const all = box.querySelectorAll('.mine').length;
+                        const t = performance.now();
+                        draw(800);
+                        const fullMs = performance.now()-t;
+                        return {first,all,firstMs,fullMs,ok:first===80 && all===800 &&
+                            box.textContent.includes('entry-0') && box.textContent.includes('entry-799')};
+                    } finally {
+                        draw(0);
+                        window.TetraMessageSource = prior;
+                        document.dispatchEvent(new Event('tetra-handoffs-changed'));
+                    }
+                })()
+                """);
+            File.WriteAllText(Path.ChangeExtension(windowReport, ".perf.json"), perf);
+            if (!perf.Contains("\"ok\":true")) throw new IOException("History paging failed: " + perf);
             await Task.Delay(200);
             await using (var groupPreview = File.Create(Path.ChangeExtension(windowReport, ".group.png")))
                 await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, groupPreview);
@@ -140,6 +192,17 @@ internal sealed partial class TetraWindow
                 document.querySelectorAll('.node.is-busy').length === 0 &&
                 !document.querySelector('#composer .send').disabled
                 """);
+            await browser.ExecuteScriptAsync("""
+                window.qaOldConfirm = window.confirm;
+                window.confirm = () => true;
+                document.getElementById('openTaskCenter').click();
+                document.querySelector('#taskCenter form input').value = 'QUEUED_CLI_PROBE';
+                document.querySelector('#taskCenter form').requestSubmit();
+                """);
+            await WaitForUi("document.querySelector('#taskCenter article[data-state=排队中]')?.textContent.includes('执行此任务')");
+            await browser.ExecuteScriptAsync("Array.from(document.querySelectorAll('#taskCenter article button')).find(b=>b.textContent==='执行此任务').click()");
+            await WaitForUi("Array.from(document.querySelectorAll('#taskCenter article[data-state=已完成]')).some(c=>c.textContent.includes('QUEUED_CLI_PROBE')) && !document.querySelector('#taskCenter article[data-state=排队中]')");
+            await browser.ExecuteScriptAsync("document.getElementById('taskCenter').close(); window.confirm = window.qaOldConfirm;");
             // 验证 CLI 失败状态落盘、错误气泡展示、失败徽章与一键重试闭环
             await browser.ExecuteScriptAsync("""
                 document.getElementById('message').value = '@大白龙 模拟失败';
@@ -173,6 +236,15 @@ internal sealed partial class TetraWindow
             await browser.ExecuteScriptAsync("""
                 document.getElementById('message').value = '项目独立草稿';
                 document.getElementById('openTasks').click();
+                document.getElementById('openTaskCenter').click();
+                document.querySelector('#taskCenter form input').value = 'TETRA_QUEUE_TEST';
+                document.querySelector('#taskCenter form').requestSubmit();
+                """);
+        await WaitForUi("document.querySelector('#taskCenter article[data-state=排队中]')?.textContent.includes('TETRA_QUEUE_TEST')");
+        await browser.ExecuteScriptAsync("document.querySelector('#taskCenter article[data-state=排队中] button:last-child').click()");
+        await WaitForUi("!document.querySelector('#taskCenter article[data-state=排队中]')");
+        await browser.ExecuteScriptAsync("""
+                document.getElementById('taskCenter').close();
                 document.querySelector('#recordsList .mark-sent').click();
                 """);
             await WaitForUi("document.querySelector('#recordsList .record-state')?.dataset.state === 'sent'");
@@ -251,6 +323,22 @@ internal sealed partial class TetraWindow
                 await browser.ExecuteScriptAsync("document.getElementById('projectRulesTab').click()");
                 await WaitForUi("!document.getElementById('projectRules').hidden && document.querySelectorAll('#mcpGrid .mcp-card').length === 4");
                 await browser.ExecuteScriptAsync("""
+                    const mem=document.getElementById('projectMemory');
+                    mem.open=true;
+                    const pick=mem.querySelector('input[type=file]');
+                    const files=new DataTransfer();
+                    files.items.add(new File(['# TETRA_MEMORY_SNAPSHOT'], 'test.md'));
+                    pick.files=files.files;
+                    pick.dispatchEvent(new Event('change'));
+                    """);
+                await WaitForUi("document.querySelector('#projectMemory pre')?.textContent.includes('TETRA_MEMORY_SNAPSHOT')");
+                await browser.ExecuteScriptAsync("""
+                    const q=document.querySelector('#projectMemory input[type=search]');
+                    q.value='NONEXISTENT';q.dispatchEvent(new Event('input'));
+                    """);
+                await WaitForUi("!document.querySelector('#projectMemory pre')");
+                await browser.ExecuteScriptAsync("""
+                    document.getElementById('projectMemory').open=false;
                     document.getElementById('rulesEditor').value = '# TETRA 共享规范\n- 全程简体中文';
                     document.getElementById('rulesSyncBtn').click();
                     """);
@@ -331,6 +419,36 @@ internal sealed partial class TetraWindow
         await WaitForUi("window.tetraOrbitControl?.constellations === true && document.getElementById('toggleSky').classList.contains('is-active')");
         await browser.ExecuteScriptAsync("document.getElementById('toggleSky').click()");
         await WaitForUi("window.tetraOrbitControl?.constellations === false");
+
+        // 2.5 验证大白龙专属小卫星 Dot：点击打开侧栏专属 Dot 对话页并走本地 ChatGPT 桌面草稿交接
+        await WaitForUi("window.tetraOrbitControl?.projectedDot !== null && window.tetraOrbitControl.projectedDot.clickable === true");
+        await browser.ExecuteScriptAsync("""
+            (() => {
+              const dot = window.tetraOrbitControl.projectedDot;
+              const canvas = document.getElementById('orbit');
+              canvas.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, button: 0, pointerId: 91, clientX: dot.x, clientY: dot.y }));
+              window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, button: 0, pointerId: 91, clientX: dot.x, clientY: dot.y }));
+            })()
+            """);
+        await WaitForUi("""
+            document.getElementById('workspace').classList.contains('is-dot-chat') &&
+            document.getElementById('panelBadge')?.dataset.kind === 'dot' &&
+            document.querySelector('#panelTitle strong')?.textContent === 'Dot'
+            """);
+        await browser.ExecuteScriptAsync("""
+            (() => {
+              const ed = document.getElementById('message');
+              ed.value = 'Dot 本地交接测试';
+              document.getElementById('composer').requestSubmit();
+            })()
+            """);
+        await WaitForUi("""
+            document.getElementById('messages').textContent.includes('Dot 本地交接测试') &&
+            document.getElementById('messages').textContent.includes('交给 Dot') &&
+            document.getElementById('message').value === ''
+            """);
+        await browser.ExecuteScriptAsync("document.getElementById('orbitMode').click()");
+        await WaitForUi("!document.getElementById('workspace').classList.contains('is-dot-chat')");
 
         // 3. 验证「AI 娘档案与战绩」可切换页面（4 张立绘卡 + 勋章 + 编辑职位实时同步星盘）
         await browser.ExecuteScriptAsync("document.getElementById('openRoster').click()");
@@ -505,6 +623,10 @@ internal sealed partial class TetraWindow
             window.tetraPipeline.activeRun.steps[1].sentPrompt.includes(window.tetraPipeline.activeRun.steps[1].instruction) &&
             window.tetraPipeline.activeRun.steps[1].sentPrompt.endsWith('供后续交接或最终汇总使用。')
             """);
+        browser.CoreWebView2.Reload();
+        await WaitForUi("window.tetraPipeline?.activeRun?.restored && window.tetraPipeline.activeRun.status === 'waiting_receipt' && window.tetraPipeline.activeRun.steps[0].output.endsWith('_APP_TAIL')");
+        await browser.ExecuteScriptAsync("document.addEventListener('tetra-orbit-flow', ({detail}) => { window.qaOrbitFlow = detail; }); window.tetraPipeline.open()");
+        await WaitForUi("document.getElementById('pipelineManualReceipt') !== null");
         await browser.ExecuteScriptAsync("""
             document.getElementById('pipelineManualReceipt').value = '桌面手工第2步完成';
             document.getElementById('pipelineSubmitReceipt').click();
@@ -516,6 +638,31 @@ internal sealed partial class TetraWindow
             document.getElementById('pipelineReset').click();
             document.getElementById('executionMode').value = 'cli';
             document.getElementById('executionMode').dispatchEvent(new Event('change'));
+            document.getElementById('pipelineTask').value='分析界面；评估性能';
+            document.getElementById('autoTeam').click();
+            """);
+        await WaitForUi("window.tetraPipeline.config.steps.length===4 && window.tetraPipeline.config.steps.every(s=>s.readOnly)");
+        await browser.ExecuteScriptAsync("""
+            document.getElementById('flowName').value='QA FLOW';
+            document.getElementById('saveFlow').click();
+            """);
+        await WaitForUi("document.getElementById('flowTemplates').selectedOptions[0]?.textContent==='QA FLOW'");
+        await browser.ExecuteScriptAsync("""
+            const nodes=document.querySelectorAll('.flow-node');
+            const dataTransfer=new DataTransfer();
+            nodes[0].dispatchEvent(new DragEvent('dragstart',{dataTransfer}));
+            nodes[1].dispatchEvent(new DragEvent('drop',{dataTransfer}));
+            """);
+        await WaitForUi("window.tetraPipeline.config.steps[0].agent==='codex'");
+        await browser.ExecuteScriptAsync("document.getElementById('loadFlow').click()");
+        await WaitForUi("window.tetraPipeline.config.steps[0].agent==='claude'");
+        await browser.ExecuteScriptAsync("""
+            document.getElementById('pipelineHandoffMode').value='auto';
+            document.getElementById('pipelineStart').click();
+            """);
+        await WaitForUi("window.tetraPipeline.activeRun?.status==='completed' && window.tetraPipeline.activeRun.steps[3].sentPrompt.includes('CTX_STEP_3')");
+        await browser.ExecuteScriptAsync("""
+            document.getElementById('pipelineReset').click();
             document.getElementById('closePipeline').click();
             """);
         await WaitForUi("document.getElementById('pipelineDialog')?.open === false");
@@ -544,6 +691,9 @@ internal sealed partial class TetraWindow
         await WaitForUi("!document.getElementById('projectGit').hidden && document.getElementById('gitSummary').textContent.includes('tetra/arena-') && document.getElementById('desktopGit').classList.contains('is-worktree')");
         await SetGitSelect("gitWorktree", fixture);
         await WaitForUi("document.getElementById('gitSummary').textContent.endsWith('main') && !document.getElementById('desktopGit').classList.contains('is-worktree')");
+        await browser.ExecuteScriptAsync("document.getElementById('remoteTools').open=true;document.querySelector('[data-remote=history]').click()");
+        await WaitForUi("document.getElementById('remoteOutput').textContent.includes('Fixture')");
+        await browser.ExecuteScriptAsync("document.getElementById('remoteTools').open=false");
         await browser.ExecuteScriptAsync("""
             document.getElementById('closeProjects').click();
             document.getElementById('arenaWorktrees').checked = false;
@@ -708,7 +858,7 @@ internal sealed partial class TetraWindow
 
     private async Task WaitForUi(string condition)
     {
-        for (int attempt = 0; attempt < 30; attempt++)
+        for (int attempt = 0; attempt < (condition.Contains("arena", StringComparison.OrdinalIgnoreCase) ? 100 : 30); attempt++)
         {
             await Task.Delay(120);
             if (await browser.ExecuteScriptAsync(condition) == "true") return;

@@ -2,6 +2,10 @@
 
 # TETRA · 四体协作工作台
 
+**正在测试 v1.0.0-rc.1**　[预发布下载](https://github.com/mUggles1/TETRA/releases/tag/v1.0.0-rc.1) · [新增功能、安装与回退说明](docs/RC1.md)
+
+以下宣传片和稳定版下载对应 v0.6.0。
+
 在 Windows 上把同一个任务交给多个 AI，接着审查代码、运行测试，最后选择要采纳的改动。
 
 [下载 Windows x64 版](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Windows-x64-v0.6.0.zip)　·　[宣传片 · 41 秒 / 1080p](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Promo-1080p.mp4)　·　[版本与校验文件](https://github.com/mUggles1/TETRA/releases/tag/v0.6.0)

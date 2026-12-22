@@ -97,11 +97,33 @@
                     id: String(step?.id || `step-${steps.length + 1}`),
                     agent,
                     instruction: String(step?.instruction ?? '').slice(0, 2000),
+                    gitContext: step.gitContext === true,
+                    readOnly: step.readOnly === true,
                     pauseAfter: Boolean(step?.pauseAfter)
                 });
             }
         }
         return steps.length ? { handoffMode: mode, steps } : defaultConfig();
+    }
+
+    const checkpointKey = id => 'tetra-pipeline-v1:' + id;
+    function restoreRun(project) {
+        if (runsByProject.has(project.id)) return;
+        try {
+            const run = JSON.parse(localStorage.getItem(checkpointKey(project.id)));
+            if (!run || run.projectId !== project.id || !Array.isArray(run.steps) ||
+                !Number.isInteger(run.currentIndex) || !run.steps[run.currentIndex] ||
+                !run.steps.every(s => ids.includes(s.agent))) return;
+            if (run.status === 'running') {
+                run.status = 'failed';
+                const step = run.steps[run.currentIndex];
+                step.status = 'failed';
+                step.cliRunId = '';
+                step.error = '上次执行中断，请检查实际修改后手动重试。';
+            }
+            run.restored = true;
+            runsByProject.set(project.id, run);
+        } catch { desktop.announce('无法恢复本项目流水线，请检查本地存储。'); }
     }
 
     function activeRun() {
@@ -110,6 +132,14 @@
     }
 
     function setActiveRun(projectId, run) {
+        const key = checkpointKey(projectId);
+        try {
+            if (run && run.status !== 'completed') localStorage.setItem(key, JSON.stringify(run));
+            else localStorage.removeItem(key);
+        } catch {
+            try { localStorage.removeItem(key); } catch {}
+            desktop.announce('流水线检查点保存失败，关闭窗口前请备份结果。');
+        }
         if (run) runsByProject.set(projectId, run);
         else runsByProject.delete(projectId);
         syncTriggerBadge();
@@ -119,6 +149,8 @@
     function loadProjectConfig() {
         const proj = desktop.project;
         if (!proj) return;
+        refreshTemplates();
+        restoreRun(proj);
         loadedProjectId = proj.id;
         draftConfig = normalizeConfig(proj.pipelineConfig);
         if (handoffModeSelect) handoffModeSelect.value = draftConfig.handoffMode;
@@ -184,9 +216,73 @@
         return Boolean(run && (run.status === 'running' || run.status === 'waiting_handoff' || run.status === 'waiting_receipt'));
     }
 
+    const flowSelect=byId('flowTemplates');
+    function refreshTemplates(id){
+        const templates=desktop.project?.flowTemplates||[];
+        flowSelect.replaceChildren(...templates.map(t=>new Option(t.name,t.id)));
+        if(id)flowSelect.value=id;
+    }
+    byId('saveFlow').onclick=async()=>{
+        const name=byId('flowName').value.trim(),pid=desktop.project.id;
+        if(!name)return setStatus('请填写模板名。',true);
+        const id=crypto.randomUUID();
+        const config=normalizeConfig(draftConfig);
+        try {
+            await desktop.updateWorkspace(s=>{
+                const p=s.projects.find(p=>p.id===pid);
+                if(p.flowTemplates?.some(t=>t.name===name))throw Error('同名模板已存在，请换一个名称。');
+                (p.flowTemplates??=[]).push({name,id,config});
+            });
+            refreshTemplates(id);setStatus('模板已保存。');
+        } catch(e){setStatus(e.message,true);}
+    };
+    byId('loadFlow').onclick=()=>{
+        const t=desktop.project.flowTemplates?.find(t=>t.id===flowSelect.value);
+        if(!t||isRunActive(activeRun()))return;
+        draftConfig=normalizeConfig(t.config);handoffModeSelect.value=draftConfig.handoffMode;
+        renderConfigSteps();scheduleSaveConfig();
+    };
+    byId('deleteFlow').onclick=async()=>{
+        const id=flowSelect.value,pid=desktop.project.id;
+        if(!id||!confirm('删除此工作流模板？'))return;
+        await desktop.updateWorkspace(s=>{
+            const p=s.projects.find(p=>p.id===pid);
+            p.flowTemplates=p.flowTemplates.filter(t=>t.id!==id);
+        });
+        refreshTemplates();
+    };
+    function drawGraph(locked){
+        const graph=byId('flowGraph');
+        graph.replaceChildren();
+        draftConfig.steps.forEach((step,i)=>{
+            if(i)graph.append(make('span','',draftConfig.steps[i-1].pauseAfter?'确认 →':'→'));
+            const card=make('div','flow-node');
+            card.style.borderColor=colors[agentIndex(step.agent)];
+            card.draggable=!locked;
+            card.ondragstart=e=>e.dataTransfer.setData('application/x-tetra-step',String(i));
+            card.ondragover=e=>e.preventDefault();
+            card.ondrop=e=>{
+                e.preventDefault();
+                const raw=e.dataTransfer.getData('application/x-tetra-step');
+                if(locked||!/^\d+$/.test(raw)||!draftConfig.steps[Number(raw)])return;
+                draftConfig.steps.splice(i,0,draftConfig.steps.splice(Number(raw),1)[0]);
+                renderConfigSteps();scheduleSaveConfig();
+            };
+            card.append(make('strong','',(i+1)+' '+agentName(step.agent)));
+            for(const [key,text] of [['gitContext','读取 Git'],['readOnly','CLI 只读']]){
+                const label=make('label','',text);
+                const check=make('input','');
+                check.type='checkbox';check.checked=!!step[key];check.disabled=locked;
+                check.onchange=()=>{step[key]=check.checked;renderConfigSteps();scheduleSaveConfig();};
+                label.prepend(check);card.append(label);
+            }
+            graph.append(card);
+        });
+    }
     function renderConfigSteps() {
         const run = activeRun();
         const locked = isRunActive(run);
+        drawGraph(locked);
         stepsConfigEl.replaceChildren();
         draftConfig.steps.forEach((step, idx) => {
             const row = make('div', 'pipeline-step-config');
@@ -274,6 +370,9 @@
             };
 
             ops.append(upBtn, downBtn, removeBtn);
+            if (step.readOnly) badge.title = '规划或审查 · CLI 强制只读';
+            const route = desktop.getExecutionMode() === 'app' || desktop.latest?.desktopOnly?.includes(step.agent) ? '桌面' : step.readOnly ? '只读' : 'CLI';
+            agentSel.selectedOptions[0].textContent += ' · '+route;
             row.append(badge, agentSel, instrInput, pauseLabel, ops);
             stepsConfigEl.append(row);
         });
@@ -293,7 +392,8 @@
         const current = run.steps[stepIndex];
         const stepInstruction = (current.instruction || '').trim() || defaultInstructions[current.agent] || '推进当前步骤并给出明确结论。';
         const headerParts = [];
-        if (run.projectContext) headerParts.push(run.projectContext.trim(), '');
+        const projectInfo=current.freshContext||run.projectContext;
+        if (projectInfo) headerParts.push(projectInfo.trim(), '');
         headerParts.push(`[多成员接力流水线 · 第 ${stepIndex + 1}/${run.steps.length} 步 · 当前负责：${agentName(current.agent)}]`);
         headerParts.push('总任务：', run.task, '');
         headerParts.push('成员次序：' + run.steps.map((s, i) =>
@@ -394,6 +494,7 @@ ${footer}`.trim();
             return;
         }
         runPanel.hidden = false;
+        if (run.restored) runPanel.append(make('p', 'pipeline-note', '已恢复上次进度。继续前请核对项目目录及已完成的改动。'));
 
         const doneCount = run.steps.filter(s => s.status === 'done').length;
         const head = make('div', 'pipeline-run-head');
@@ -498,7 +599,7 @@ ${footer}`.trim();
         if (run.status === 'waiting_handoff' && run.currentIndex > 0 && run.currentIndex < run.steps.length) {
             const prevStep = run.steps[run.currentIndex - 1];
             const nextStep = run.steps[run.currentIndex];
-            const preview = buildStepPrompt(run, run.currentIndex, run.executionMode === 'app' ? APP_DRAFT_LIMIT : PROMPT_BUDGET);
+            const preview = buildStepPrompt(run, run.currentIndex, (run.steps[run.currentIndex]?.channel || run.executionMode) === 'app' ? APP_DRAFT_LIMIT : PROMPT_BUDGET);
             const box = make('div', 'pipeline-handoff-box is-handoff');
             const heading = make('strong', '',
                 `等待手动交接：第 ${run.currentIndex} 步（${agentName(prevStep.agent)}） → 第 ${run.currentIndex + 1} 步（${agentName(nextStep.agent)}）`);
@@ -582,6 +683,20 @@ ${footer}`.trim();
     }
 
     async function executeStep(run, stepIndex, isRetry) {
+        if (run.restored) {
+            if (desktop.project?.id !== run.projectId || (desktop.workingFolder || '') !== run.workFolder) {
+                run.status = run.steps[stepIndex].status = 'cancelled';
+                setActiveRun(run.projectId, run);
+                setStatus('工作目录已变化，请切回原工作区再继续。', true);
+                return;
+            }
+            if (!confirm('继续恢复的流水线？执行权限：' + run.permissionMode + '，目录：' + (run.workFolder || '默认'))) {
+                run.status = run.steps[stepIndex].status = 'cancelled';
+                setActiveRun(run.projectId, run);
+                return;
+            }
+            run.restored = false;
+        }
         const step = run.steps[stepIndex];
         const memberIdx = agentIndex(step.agent);
         if (memberIdx < 0) return;
@@ -592,7 +707,17 @@ ${footer}`.trim();
         step.error = '';
 
         const prevIdx = stepIndex > 0 ? agentIndex(run.steps[stepIndex - 1].agent) : 0;
-        const promptLimit = run.executionMode === 'app' ? APP_DRAFT_LIMIT : PROMPT_BUDGET;
+        const promptLimit = (step.channel || run.executionMode) === 'app' ? APP_DRAFT_LIMIT : PROMPT_BUDGET;
+        if(step.gitContext){
+            const data=run.workFolder?await desktop.request('projectContext',{folder:run.workFolder}):null;
+            if(run.cancelled)return;
+            if(!data?.ok||!data.context){
+                run.status=step.status='failed';
+                step.error='未获取 Git 上下文，请关联有效项目并重试。';
+                setActiveRun(run.projectId,run);return;
+            }
+            step.freshContext=data.context;
+        }
         const built = buildStepPrompt(run, stepIndex, promptLimit);
         step.sentPrompt = built.prompt;
         if (built.error) {
@@ -618,7 +743,7 @@ ${footer}`.trim();
         const shortTask = `[流水线 ${stepIndex + 1}/${run.steps.length}${isRetry ? ' · 重试' : ''}] ${run.task}`;
         desktop.flashTransfer(prevIdx >= 0 ? prevIdx : 0, memberIdx);
 
-        if (run.executionMode === 'app') {
+        if ((step.channel || run.executionMode) === 'app') {
             step.status = 'waiting_receipt';
             run.status = 'waiting_receipt';
             setStatus(`正在向 ${agentName(step.agent)} 桌面 App 发起第 ${stepIndex + 1} 步交接…`);
@@ -703,7 +828,7 @@ ${footer}`.trim();
                 runId: cliRunId,
                 agent: step.agent,
                 prompt: built.prompt,
-                permissionMode: run.permissionMode,
+                permissionMode: step.readOnly ? 'readonly' : run.permissionMode,
                 folder: run.workFolder,
                 enableSession: false
             });
@@ -809,6 +934,9 @@ ${footer}`.trim();
                 id: s.id,
                 agent: s.agent,
                 instruction: s.instruction,
+                gitContext: s.gitContext,
+                readOnly: s.readOnly,
+                channel: execMode === 'app' || desktop.latest?.desktopOnly?.includes(s.agent) ? 'app' : 'cli',
                 pauseAfter: Boolean(s.pauseAfter),
                 status: 'pending',
                 output: '',
@@ -888,6 +1016,27 @@ ${footer}`.trim();
             renderConfigSteps();
         });
     }
+    byId('autoTeam').onclick=()=>{
+        if(isRunActive(activeRun()))return;
+        const task=taskInput.value.trim();
+        if(!task)return setStatus('请先填写总任务，再生成分工。',true);
+        const fix=/修复|故障|报错|bug|崩溃|异常/i.test(task);
+        const review=/审查|审计|只读|评估|review/i.test(task)&&!fix;
+        const parts=task.split(/[；;\n]+/u).map(v=>v.trim()).filter(Boolean);
+        const planned=[];
+        function assign(agent,instruction,readOnly=true,pauseAfter=false){
+            planned.push({id:crypto.randomUUID(),agent,instruction,readOnly,pauseAfter});
+        }
+        if(fix)assign('dsh','定位根因，提出可复现步骤、最小修复建议及边界测试。不要修改文件。');
+        if(parts.length>1||!fix)assign('claude','分析需求依赖，列出执行顺序和可验证的验收条件，不改文件。');
+        if(parts.length>MAX_STEPS-planned.length-1 || parts.some(t=>t.length>1800))
+            return setStatus('子任务过多或过长，请拆成多条流水线。',true);
+        for(const part of parts)assign('codex',(review?'只读复核并列举证据：':'根据总任务及前序结论，完成此部分并给出可复现的测试记录：')+part,review);
+        assign('claude','独立交叉审查各子任务，逐条核查证据。输出通过项、未通过项和下一步，禁止修改文件。');
+        draftConfig={steps:planned,handoffMode:handoffModeSelect.value};
+        renderConfigSteps();scheduleSaveConfig();
+        setStatus('已按任务类型生成 '+planned.length+' 步，桌面步骤需手动回执。确认分工和权限后启动。');
+    };
     if (startBtn) startBtn.onclick = () => void startPipeline();
     if (cancelBtn) cancelBtn.onclick = () => void cancelPipeline();
     if (resetBtn) resetBtn.onclick = () => {

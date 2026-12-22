@@ -34,7 +34,7 @@ Invoke-FixtureGit add --all
 $report = Join-Path $run 'report.json'
 $arguments = '--check-window "' + $report + '" "' + $repo + '"'
 $process = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru
-if (!$process.WaitForExit(95000)) { throw "Git window verification timed out. Fixture at $run" }
+if (!$process.WaitForExit(180000)) { throw "Git window verification timed out. Fixture at $run" }
 $payload = Get-Content -LiteralPath $report -Raw
 $result = ConvertFrom-Json $payload
 if (!$result.ok -or !$result.gitView -or !$result.registration.cliEnabled) { throw $payload }

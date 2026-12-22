@@ -7,6 +7,39 @@ using System.Text.RegularExpressions;
 
 internal sealed partial class GitProjectBridge
 {
+    private static async Task<object> Remote(string git,string checkout,JsonElement body)
+    {
+        var action=Field(body,"action");
+        if(action=="history"){
+            var history=await Require(git,checkout,["log","-40","--graph","--decorate=short","--oneline","--no-color"]);
+            var conflicts=await Require(git,checkout,["diff","--name-only","--diff-filter=U"]);
+            return new {ok=true,history=history.Output,conflicts=conflicts.Output};
+        }
+        var branch=(await Require(git,checkout,["symbolic-ref","--short","HEAD"])).Output.Trim();
+        if(branch!=Field(body,"branch"))return Failure("当前分支已改变，请刷新。");
+        var url=(await Require(git,checkout,["remote","get-url","origin"])).Output.Trim();
+        if(action=="pr"){
+            var match=Regex.Match(url,@"^(?:https://github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?$");
+            if(!match.Success)return Failure("需要 GitHub origin。");
+            return new {ok=true,url="https://github.com/"+match.Groups[1].Value+"/compare/"+Uri.EscapeDataString(branch)+"?expand=1"};
+        }
+        if(action=="push"){
+            await Require(git,checkout,["push","--porcelain","origin","refs/heads/"+branch+":refs/heads/"+branch]);
+            return new {ok=true,status="已推送到 origin/"+branch};
+        }
+        if(action is not ("fetch" or "pull"))return Failure("不支持的远程操作。");
+        if(action=="pull" && (await Require(git,checkout,StatusArgs)).Output.Length!=0)
+            return Failure("存在本地修改，请先提交或暂存到 Stash。");
+        if(action=="fetch")await Require(git,checkout,["fetch","--no-tags","origin"]);
+        else {
+            await Require(git,checkout,["fetch","--no-tags","origin","refs/heads/"+branch]);
+            if((await Require(git,checkout,["symbolic-ref","--short","HEAD"])).Output.Trim()!=branch)
+                return Failure("拉取过程中切换了分支，已停止合并。");
+            await Require(git,checkout,["merge","--ff-only","FETCH_HEAD"]);
+        }
+        return new {ok=true,status=action=="pull"?"已快进同步":"已获取远程分支"};
+    }
+
     private const int OutputLimit = 400_000;
     private static readonly StringComparer WindowsPath = StringComparer.OrdinalIgnoreCase;
     private static readonly Regex ArenaBranchRegex = new(@"^tetra/arena-[A-Za-z0-9_-]{4,80}$", RegexOptions.Compiled);
@@ -44,6 +77,7 @@ internal sealed partial class GitProjectBridge
 
             return type switch
             {
+                "gitRemote" => await Remote(git,checkout,body),
                 "gitStatus" => await Snapshot(git, root, checkout, worktrees),
                 "gitCompare" => await Compare(git, checkout, body),
                 "gitDiff" => await Diff(git, checkout, body),

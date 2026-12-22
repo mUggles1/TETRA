@@ -311,7 +311,7 @@ internal sealed class CliProviderBridge : IDisposable
         if (result.TimedOut)
             return new(false, agentId, spec.DisplayName, result.DurationMs, "探活超时", result.Status);
         return new(false, agentId, spec.DisplayName, result.DurationMs, "连通失败",
-            string.IsNullOrEmpty(excerpt) ? result.Status : excerpt);
+            FailureHint(result.Status + " " + result.Output) ?? result.Status);
     }
 
     private static string CompactOneLine(string? raw, int maxChars)
@@ -387,6 +387,16 @@ internal sealed class CliProviderBridge : IDisposable
             return "CLI 尚未登录。请在终端完成登录后重新测连通。";
         if (Has("model_not_found") || Has("model is not supported"))
             return "当前账号无法使用所选模型，请在桌面连接中指定可用模型并重新测连通。";
+        if (Has("User location is not supported") || Has("unsupported_country_region_territory"))
+            return "当前服务不支持此地区，请核对账号和服务可用范围。";
+        if (Has("insufficient_quota") || Has("quota exceeded") || Has("credit balance is too low"))
+            return "额度不足，请检查当前账号余额或重置周期。";
+        if (Has("rate_limit") || Has("too many requests"))
+            return "请求频率受限，请稍后重试。";
+        if (Has("invalid_grant") || Has("unauthorized") || Has("token has expired"))
+            return "登录授权无效或过期，请在对应客户端重新登录。";
+        if (Has("ECONNREFUSED") || Has("connection refused"))
+            return "连接被拒绝，请检查本机网络和代理端口。";
         if (Has("all_proxy") && Has("SOCKS"))
             return "CLI 不支持当前 SOCKS 代理，请检查 HTTP/HTTPS 代理设置。";
         return null;

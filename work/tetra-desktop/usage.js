@@ -306,3 +306,62 @@
     });
     window.addEventListener('resize', closeUsagePopover);
 })();
+
+(() => {
+    const api=window.tetraDesktop, get=id=>document.getElementById(id);
+    const budget=get('costBudget'), summary=get('costSummary'), rows=get('costRows');
+    const key='tetra-cost-settings-v1';
+    const settings={codex:0,gemini:0,dsh:1,claude:1,budget:0};
+    try {Object.assign(settings,JSON.parse(localStorage.getItem(key)));}catch{}
+    budget.value=settings.budget||'';
+    const reports=new Map();
+    let total=0;
+    function calculate() {
+        total=0;
+        let known=0;
+        for(const [id,report] of reports){
+            const amount=report?.estimatedCostUsd;
+            if(typeof amount==='number' && settings[id]>0) {total+=amount*settings[id];known++;}
+        }
+        const hit=settings.budget>0 && total>=settings.budget;
+        summary.textContent=(known?'近七日估算 $'+total.toFixed(2)+' · 已计入 '+known+' 位':'暂无可计费数据')+
+            (hit?' · 已达到预算，后续付费成员 CLI 调用需确认':'')+' · 仅本次刷新快照，非实时扣款上限';
+        summary.style.color=hit?'#ffb477':'#a8bbdc';
+    }
+    function save(){
+        settings.budget=Math.max(0,Number(budget.value)||0);
+        localStorage.setItem(key,JSON.stringify(settings));
+        calculate();
+    }
+    budget.onchange=save;
+    async function refresh(){
+        const btn=get('refreshCosts');
+        if(btn.disabled)return;
+        btn.disabled=true;
+        try {
+            save();
+            summary.textContent='正在读取本机用量…';
+            const items=await Promise.all(api.members.map(m=>api.request('agentUsage',{agent:m.id,force:false})));
+            rows.replaceChildren();
+            api.members.forEach(({id,name},i)=>{
+                const r=items[i];
+                reports.set(id,r);
+                const label=document.createElement('label');
+                const quota=r.quotas?.map(q=>q.label+' '+q.remainingPercent+'%').join(' · ');
+                const tokens=r.dailySeries?.reduce((sum,p)=>sum+p.tokens,0);
+                label.textContent=name+' · '+(quota || (tokens!=null?tokens.toLocaleString()+' tokens':'用量未知'))+
+                    (typeof r.estimatedCostUsd==='number'?' · $'+r.estimatedCostUsd.toFixed(2):' · 无费用数据')+'　费率倍数 ';
+                label.title=r.note||r.sourceLabel||'';
+                const input=document.createElement('input');
+                input.type='number';input.min='0';input.step='0.01';input.value=settings[id];input.className='desk-field';
+                input.onchange=()=>{settings[id]=Math.max(0,Number(input.value)||0);input.value=settings[id];save();};
+                label.append(input);rows.append(label);
+            });
+            calculate();
+        }finally{btn.disabled=false;}
+    }
+    window.tetraCosts={warn:id=>settings[id]>0 && settings.budget>0 && total>=settings.budget};
+    get('refreshCosts').onclick=refresh;
+    get('resourceCenter').ontoggle=e=>{if(e.target.open&&!reports.size)void refresh();};
+    if(settings.budget>0)void refresh();
+})();

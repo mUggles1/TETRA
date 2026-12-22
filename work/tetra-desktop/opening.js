@@ -246,12 +246,21 @@
         backdrop.addEventListener('webglcontextlost', finish, {signal});
         try {
             stage.showModal();
-            scene = createScene(backdrop);
-            if (!scene) {
-                backdrop.remove();
-                started = performance.now() - 2900;
-            }
-            frame = requestAnimationFrame(render);
+            // Let the browser present the skip controls before compiling shaders.
+            frame = requestAnimationFrame(() => {
+                if (signal.aborted) return;
+                try {
+                    scene = createScene(backdrop);
+                    if (!scene) {
+                        backdrop.remove();
+                        started = performance.now() - 2900;
+                    }
+                    frame = requestAnimationFrame(render);
+                } catch (error) {
+                    console.warn('TETRA opening', error);
+                    finish();
+                }
+            });
         } catch (error) {
             console.warn('TETRA opening', error);
             finish();

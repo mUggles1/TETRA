@@ -164,19 +164,32 @@ internal sealed class AppDataStore
         return target;
     }
 
+    public bool UsedBackup { get; private set; }
+    private string PreviousWorkspace => WorkspaceFile + ".previous";
+    private static string? ReadValidWorkspace(string path)
+    {
+        if (!File.Exists(path)) return null;
+        long bytes = new FileInfo(path).Length;
+        if (bytes <= 0 || bytes > MaxWorkspaceBytes) return null;
+        return ValidateAndNormalizeWorkspace(File.ReadAllText(path, Encoding.UTF8), out var json, out _) ? json : null;
+    }
+
     public string? LoadWorkspaceJson()
     {
-        try
+        lock (WriteLock)
         {
-            if (!File.Exists(WorkspaceFile)) return null;
-            var info = new FileInfo(WorkspaceFile);
-            if (info.Length == 0 || info.Length > MaxWorkspaceBytes) return null;
-            string raw = File.ReadAllText(WorkspaceFile, Encoding.UTF8);
-            return ValidateAndNormalizeWorkspace(raw, out string? normalized, out _) ? normalized : null;
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error("AppDataStore", "读取 workspace.json 失败", ex);
+            UsedBackup = false;
+            foreach (string path in new[] { WorkspaceFile, PreviousWorkspace })
+            {
+                try
+                {
+                    var value = ReadValidWorkspace(path);
+                    if (value is null) continue;
+                    UsedBackup = path == PreviousWorkspace;
+                    return value;
+                }
+                catch (Exception ex) { AppLog.Error("AppDataStore", "无法读取工作区副本", ex); }
+            }
             return null;
         }
     }
@@ -189,7 +202,13 @@ internal sealed class AppDataStore
             return (false, error);
         try
         {
-            AtomicWriteUtf8(WorkspaceFile, normalized!);
+            lock (WriteLock)
+            {
+                var previous = ReadValidWorkspace(WorkspaceFile);
+                if (previous != null && previous != normalized)
+                    AtomicWriteUtf8(PreviousWorkspace, previous);
+                AtomicWriteUtf8(WorkspaceFile, normalized!);
+            }
             return (true, "已保存工作区。");
         }
         catch (Exception ex)

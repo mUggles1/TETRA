@@ -134,7 +134,10 @@ internal sealed partial class GitProjectBridge
         int TotalDeletions,
         bool Truncated,
         IReadOnlyList<object> Files,
-        string Patch);
+        string Patch)
+    {
+        public string Snapshot => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(Patch)));
+    }
 
     private static async Task<SlotDiffSummary> CollectSlotDiffAsync(string git, string root, string slotPath, string agent, string branch, string baseCommit, string? filterFile = null)
     {
@@ -256,6 +259,7 @@ internal sealed partial class GitProjectBridge
                 totalDeletions = summary.TotalDeletions,
                 truncated = summary.Truncated,
                 files = summary.Files,
+                snapshot = summary.Snapshot,
                 patch = summary.Patch
             });
         }
@@ -283,6 +287,8 @@ internal sealed partial class GitProjectBridge
 
         string baseCommit = await ResolveArenaBaseCommitAsync(git, root, reg.Path, requestedBaseCommit, baseBranch);
         var diffSummary = await CollectSlotDiffAsync(git, root, reg.Path, agent, reg.Branch!, baseCommit);
+        if (body.TryGetProperty("expectedSnapshot", out var expected) && expected.GetString() != diffSummary.Snapshot)
+            return Failure("确认后候选代码发生变化，请重新测试并确认采纳。");
         if (!diffSummary.HasChanges || string.IsNullOrWhiteSpace(diffSummary.Patch))
             return Failure($"成员 {agent} 的竞技槽位没有可采纳的代码改动。");
         if (diffSummary.Truncated)

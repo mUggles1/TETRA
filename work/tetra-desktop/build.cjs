@@ -61,12 +61,24 @@ const composerTools = `
 const dialog = `
 <dialog class="desktop-dialog" id="connections" aria-labelledby="connectionsTitle">
   <header class="desktop-header"><h2 id="connectionsTitle">桌面连接</h2><span class="desk-version">v${appVersion}</span><span class="spacer"></span>
-    <button class="desk-button" type="button" id="pingAllCli">全部测试</button>
+    <button class="desk-button" type="button" id="pingAllCli" title="向各 CLI 发出只读请求，可能消耗账号额度">测试全部 CLI</button>
     <button class="desk-button" type="button" id="rescan">重新检测</button>
     <button class="desk-button" type="button" id="closeConnections">关闭</button>
   </header>
   <div class="desktop-body">
     <p>支持「本机 CLI 直连」（自动执行、流式输出并录入回执，默认只读分析）与「桌面 App 交接」双模式。「测连通」将发送极短只读探活指令验证账号与网络。</p>
+    <div class="git-actions">
+      <label><input type="checkbox" id="autoUpdateCheck"> 启动时检查稳定版（每天最多一次）</label>
+      <button type="button" class="desk-button" id="checkStable">检查更新</button>
+      <button type="button" class="desk-button" id="getStable" hidden>下载并校验</button>
+      <small id="stableInfo" role="status"></small>
+    </div>
+    <details id="resourceCenter"><summary>资源中心 · 用量、成本与预算</summary>
+      <p>本机近七天记录包含其他客户端会话。金额按公开费率估算，不代表订阅或第三方账单。缺失数据不计入汇总。</p>
+      <label>七日预算 USD <input id="costBudget" type="number" class="desk-field" min="0" step="0.01" placeholder="不设上限"></label>
+      <button class="desk-button" type="button" id="refreshCosts">刷新估算</button>
+      <div id="costRows"></div><p id="costSummary" role="status"></p>
+    </details>
     <div class="cli-settings-bar">
       <label class="cli-timeout-label" for="cliTimeoutInput">CLI 超时（秒）</label>
       <input class="desk-field cli-timeout-input" id="cliTimeoutInput" type="number" min="30" max="600" step="10" value="180" aria-label="CLI 执行超时秒数">
@@ -97,7 +109,7 @@ const dialog = `
     <div class="project-folder">
       <span id="projectFolderPath">尚未关联文件夹</span>
       <button class="desk-button" type="button" id="chooseProjectFolder">关联文件夹</button>
-      <button class="desk-button" type="button" id="openProjectFolder" hidden>打开文件夹</button>
+      <button class="desk-button" type="button" id="mediaInfo">素材参数</button><button class="desk-button" type="button" id="openCodeDesk">开发工作台</button><button class="desk-button" type="button" id="openProjectFolder" hidden>打开文件夹</button>
     </div>
     <small id="workspaceCapacity" role="status"></small>
     <p id="projectStatus" class="project-status" role="status"></p>
@@ -108,7 +120,7 @@ const dialog = `
     </nav>
     <section id="projectTasks" aria-label="任务交接">
       <div class="records-header">
-        <h3>任务交接记录 <span id="recordsCount" class="records-count"></span></h3>
+        <button class="desk-button" id="openTaskCenter" type="button">任务中心 ↗</button><h3>任务交接记录 <span id="recordsCount" class="records-count"></span></h3>
         <div class="records-filters">
           <input class="desk-field records-search" id="recordSearch" type="search" aria-label="搜索交接记录" placeholder="搜索任务或回执…">
           <select class="desk-field records-agent" id="recordAgentFilter" aria-label="按成员筛选">
@@ -128,6 +140,17 @@ const dialog = `
         <button id="gitRefresh" class="desk-button" type="button">刷新</button>
       </div>
       <p id="gitNotice" class="project-status" role="status"></p>
+      <details id="remoteTools"><summary>远程同步与提交历史</summary>
+        <div class="git-actions">
+          <button class="desk-button" data-remote="history">提交历史与冲突</button>
+          <button class="desk-button" data-remote="fetch">Fetch</button>
+          <button class="desk-button" data-remote="pull">Pull · 仅快进</button>
+          <button class="desk-button" data-remote="push">Push</button>
+          <button class="desk-button" data-remote="pr">复制 PR 比较链接</button>
+          <button class="desk-button" id="resolveInEditor">打开冲突编辑器</button>
+        </div>
+        <pre id="remoteOutput" style="white-space:pre-wrap;max-height:170px;overflow:auto"></pre>
+      </details>
       <div class="git-layout" id="gitDetails" hidden>
         <fieldset id="gitControls" class="git-controls" aria-label="分支与 Worktree 管理">
           <div class="git-group">
@@ -242,6 +265,7 @@ const dialog = `
           <option value="manual">手动交接（每步完成后停下确认再推进）</option>
         </select>
         <div class="pipeline-presets">
+          <button class="desk-button" type="button" id="autoTeam">智能编队</button>
           <button class="desk-button pipeline-preset-btn" type="button" data-preset="four">四体接力</button>
           <button class="desk-button pipeline-preset-btn" type="button" data-preset="devReview">实现+审查</button>
           <button class="desk-button pipeline-preset-btn" type="button" data-preset="debugFix">排障+修复+审查</button>
@@ -254,6 +278,14 @@ const dialog = `
         <h3>成员次序与每步指令</h3>
         <button class="desk-button" type="button" id="pipelineAddStep">+ 添加步骤</button>
       </div>
+      <div class="git-actions">
+        <input id="flowName" class="desk-field" placeholder="项目模板名" maxlength="36">
+        <button class="desk-button" type="button" id="saveFlow">保存模板</button>
+        <select id="flowTemplates" class="desk-field" aria-label="项目模板"></select>
+        <button class="desk-button" type="button" id="loadFlow">载入</button>
+        <button class="desk-button" type="button" id="deleteFlow">删除</button>
+      </div>
+      <div id="flowGraph" aria-label="拖动步骤调整顺序"></div>
       <div id="pipelineStepsConfig" class="pipeline-steps-config"></div>
       <div class="pipeline-main-actions">
         <button class="desk-button pipeline-start-btn" type="button" id="pipelineStart">开始流水线</button>
@@ -376,7 +408,7 @@ const usageScript = fs.readFileSync(path.join(__dirname, 'usage.js'), 'utf8');
 const rulesMcpScript = fs.readFileSync(path.join(__dirname, 'rules-mcp.js'), 'utf8');
 const gitScript = fs.readFileSync(path.join(__dirname, 'git.js'), 'utf8');
 const pipelineScript = fs.readFileSync(path.join(__dirname, 'pipeline.js'), 'utf8');
-const arenaScript = fs.readFileSync(path.join(__dirname, 'arena.js'), 'utf8');
+const arenaScript = fs.readFileSync(path.join(__dirname, 'context.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'arena.js'), 'utf8');
 const rosterScript = fs.readFileSync(path.join(__dirname, 'roster.js'), 'utf8');
 const debateScript = fs.readFileSync(path.join(__dirname, 'debate.js'), 'utf8');
 const commandsScript = fs.readFileSync(path.join(__dirname, 'commands.js'), 'utf8');
@@ -391,7 +423,7 @@ const html = buildHtml({
     '<!--TETRA_SLOT:DEMO_BTN-->': '<i data-icon="chat"></i><span>打开桌面连接</span>',
     '<!--TETRA_SLOT:COMPOSER_TOOLS-->': composerTools,
     '<!--TETRA_SLOT:CONFIG_SCRIPT-->': '<script>window.TetraConfig = ' + JSON.stringify(desktopConfig) + ';</script>',
-    '<!--TETRA_SLOT:DESKTOP_EXTRA-->': dialog + '<script>' + workspaceScript + '</script><script>' + script + '</script><script>' + usageScript + '</script><script>' + rulesMcpScript + '</script><script>' + gitScript + '</script><script>' + pipelineScript + '</script><script>' + arenaScript + '</script><script>' + rosterScript + '</script><script>' + debateScript + '</script><script>' + commandsScript + '</script>' + opening,
+    '<!--TETRA_SLOT:DESKTOP_EXTRA-->': dialog + '<script>' + workspaceScript + '</script><script>' + script + '</script><script>' + usageScript + '</script><script>' + rulesMcpScript + '</script><script>' + gitScript + '</script><script>' + pipelineScript + '</script><script>' + arenaScript + '</script><script>' + rosterScript + '</script><script>' + debateScript + '</script><script>' + commandsScript + '</script><script>' + fs.readFileSync(path.join(__dirname,'task-center.js'),'utf8') + '</script><script>' + fs.readFileSync(path.join(__dirname,'memory.js'),'utf8') + '</script>' + opening,
     __TETRA_TEXT_GROUP_TITLE__: desktopConfig.groupTitle,
     __TETRA_TEXT_TASKS_TITLE__: '项目与任务',
     __TETRA_TEXT_COMPOSER_PLACEHOLDER__: desktopConfig.defaultPlaceholder,

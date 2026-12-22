@@ -21,6 +21,8 @@ internal sealed class DesktopProviderBridge : IProviderBridge
         new("dsh", "大肥鱼", "DeepSeek Harness", "dsh", null, "dsh://open", "com.deepseek.dsh"),
         new("claude", "大小姐", "Claude Desktop", "claude", "claude://code/new?q=", "claude://code/new", "AnthropicPBC.Claude_fnn82j28hfe8t!Claude"),
     ];
+    private static readonly DesktopProvider DotProvider =
+        new("dot", "Dot", "ChatGPT 桌面端", "codex", "codex://threads/new?prompt=", "codex://threads/new", "OpenAI.Codex_2p2nqsd0c76g0!App");
     private readonly Func<string, bool> protocolExists;
     private readonly Func<string, bool>? customAppExists;
     private readonly Action<string> launchUri;
@@ -55,7 +57,9 @@ internal sealed class DesktopProviderBridge : IProviderBridge
 
     public HandoffReply Open(string id, string? draft)
     {
-        var provider = Providers.SingleOrDefault(item => item.Id == id);
+        var provider = string.Equals(id, "dot", StringComparison.Ordinal)
+            ? DotProvider
+            : Providers.SingleOrDefault(item => item.Id == id);
         if (provider is null) return new(false, "无法识别成员。", "");
         draft = string.IsNullOrWhiteSpace(draft) ? null : draft;
         if (draft?.Length > 4000) return new(false, "任务超过 4000 字，请分段交接。", "");
@@ -92,7 +96,7 @@ internal sealed class DesktopProviderBridge : IProviderBridge
 
     private bool HasProtocol(DesktopProvider provider, Func<string, bool> hasApp) =>
         protocolExists(provider.Scheme) ||
-        (provider.Id == "codex" && provider.AppId is not null && hasApp(provider.AppId));
+        (provider.Id is ("codex" or "dot") && provider.AppId is not null && hasApp(provider.AppId));
 
     private static bool RegisteredProtocol(string scheme)
     {
