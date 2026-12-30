@@ -4,7 +4,11 @@
 
 在 Windows 上把同一个任务交给多个 AI，接着审查代码、运行测试，最后选择要采纳的改动。
 
-[下载 Windows x64 版](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Windows-x64-v0.6.0.zip)　·　[宣传片 · 41 秒 / 1080p](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Promo-1080p.mp4)　·　[版本与校验文件](https://github.com/mUggles1/TETRA/releases/tag/v0.6.0)
+**稳定版 v0.6.0**　[下载 Windows x64 便携版](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Windows-x64-v0.6.0.zip)　·　[宣传片 · 41 秒 / 1080p](https://github.com/mUggles1/TETRA/releases/download/v0.6.0/TETRA-Promo-1080p.mp4)　·　[版本与校验文件](https://github.com/mUggles1/TETRA/releases/tag/v0.6.0)
+
+**预发布版 v1.0.0-rc.4-rev3 加固版**　[安装包与便携版](https://github.com/mUggles1/TETRA/releases/tag/v1.0.0-rc.4-rev3)　·　[完整源码](https://github.com/mUggles1/TETRA/tree/v1.0.0-rc.4-rev3)　·　[独立试用与验收结果](https://github.com/mUggles1/TETRA/blob/v1.0.0-rc.4-rev3/docs/RC4-VALIDATION.md)
+
+RC.4 支持按依赖并行开发。每项任务使用独立 Git 工作树，实施、测试、只读审查和复测通过后，再汇总差异、运行联合测试，由你确认采纳。首次试用建议使用新目录和独立数据目录。下文的下载说明、演示与构建命令对应 `main` 分支的稳定版。
 
 [![TETRA 的四体星盘与四位成员 · 点击查看原尺寸星盘](docs/preview.webp)](docs/orbit.jpg)
 
