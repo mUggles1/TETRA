@@ -67,9 +67,11 @@ internal sealed partial class TetraWindow : Form
     private readonly RulesMcpBridge rulesMcp = new();
     private readonly GitProjectBridge git = new();
     private readonly ArenaBridge arena = new();
+    private readonly WorkflowTestBridge workflowTests = new();
     private readonly TrayHost? trayHost;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> mockRunCancels = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> mockFailedOnceTokens = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> managedAgentRuns = new(StringComparer.Ordinal);
     private AppSettingsState appSettings = new();
     // The workspace is a JSON string inside a second JSON envelope.
     private const int MaxMessageChars = AppDataStore.MaxWorkspaceBytes * 2 + 1024;
@@ -143,6 +145,7 @@ internal sealed partial class TetraWindow : Form
             return;
         }
         cli.CancelAll();
+        workflowTests.StopAll();
         SaveCurrentWindowBounds();
         trayHost?.Dispose();
     }
@@ -216,6 +219,7 @@ internal sealed partial class TetraWindow : Form
             web.NavigationStarting += (_, args) =>
             {
                 args.Cancel = !string.Equals(args.Uri, AppPage, StringComparison.Ordinal);
+                if (!args.Cancel) workflowTests.StopAll();
                 // Save sequences belong to the current WebView document.
                 if (!args.Cancel) lastSavedWorkspaceRevision = 0;
             };
@@ -293,13 +297,17 @@ internal sealed partial class TetraWindow : Form
             request = GetString(body, "request");
             if (request is null || request.Length > 60) return;
             string? type = GetString(body, "type");
-            int limit = type is "workspaceSave" or "exportWorkspace" ? MaxMessageChars
+            int limit = type is "workspaceSave" or "exportWorkspace" or "gitDevAdopt" or "gitDevInspectAdoption" or "gitDevRollback" ? MaxMessageChars
+                : type == "cliRun" && body.TryGetProperty("manualReview", out _) ? 96_000
                 : type is "copyText" or "rulesSync" ? 512_000
-                : type is "cliRun" or "open" or "arenaRunTests" or "gitArenaDiff" or "gitArenaAdopt" or "gitArenaCleanup" or "savePreferences" ? 64_000
+                : type is "cliRun" or "open" or "arenaRunTests" or "gitArenaDiff" or "gitArenaAdopt" or "gitArenaCleanup" or "gitDevCreateWorktree" or "gitDevInspect" or "gitDevCleanup" or "gitDevPreview" or "gitDevAdoptPrepare" or "savePreferences" ? 64_000
                 : 8000;
             if (args.WebMessageAsJson.Length > limit) return;
             object result = type switch
             {
+                "gitDevAdopt" when string.IsNullOrWhiteSpace(GetString(body, "adoptionId")) ||
+                    !body.TryGetProperty("plannedFiles", out var plan) || plan.ValueKind != JsonValueKind.Array =>
+                    new { ok = false, drifted = true, status = "采纳操作缺少预写清单，目标文件未改动。" },
                 "connections" => new { ok = true, connections = bridge.Inspect(), cliEnabled = true, desktopOnly = DesktopOnly(), cliProviders = cli.Inspect(), settings = appSettings, customPortraits = LoadCustomPortraits() },
                 "checkUpdates" => await CheckUpdates(false),
                 "downloadUpdate" => await CheckUpdates(true),
@@ -317,6 +325,7 @@ internal sealed partial class TetraWindow : Form
                 "mcpInspect" => InspectLocalMcp(body),
                 "open" => Handoff(body),
                 "copyText" => CopyTextToClipboard(GetString(body, "text")),
+                "cliRun" when body.TryGetProperty("manualReview", out var segment) => await ReviewSegmentAsync(body, segment),
                 "cliRun" => await RunCliAsync(body),
                 "cliCancel" => new { ok = CancelCliRun(GetString(body, "runId") ?? "") },
                 "projectContext" => new { ok = true, context = await git.BuildProjectContextAsync(GetString(body, "folder")) },
@@ -330,8 +339,15 @@ internal sealed partial class TetraWindow : Form
                 "gitRemote" or "gitStatus" or "gitCompare" or "gitDiff" or "gitStage" or "gitUnstage" or "gitCommit"
                     or "gitSwitch" or "gitCreateBranch" or "gitRenameBranch"
                     or "gitDeleteBranch" or "gitAddWorktree" or "gitRemoveWorktree" or "gitPrepareArena"
-                    or "gitArenaDiff" or "gitArenaAdopt" or "gitArenaRollback" or "gitArenaCleanup" => await git.Handle(type, body),
+                    or "gitArenaDiff" or "gitArenaAdopt" or "gitArenaRollback" or "gitArenaCleanup"
+                    or "gitDevPreflight" or "gitDevCreateWorktree" or "gitDevSnapshot" or "gitDevInspect" or "gitDevCleanup"
+                    or "gitDevInspectAdoption" or "gitDevRollback" => await git.Handle(type, body),
+                "gitDevPreview" or "gitDevIntegrationTest" or "gitDevConflictWorktree" or "gitDevAdoptPrepare" or "gitDevAdopt"
+                    => await HandleIntegrationAsync(type, body),
                 "arenaRunTests" => await arena.RunUnifiedTestsAsync(body),
+                "testPrepare" => await workflowTests.PrepareAsync(body, dataStore.LoadWorkspaceJson()),
+                "testRun" => await workflowTests.RunAsync(body),
+                "testRelease" => new { ok = workflowTests.Release(GetString(body,"ticket")) },
                 _ => new { ok = false, status = "未知请求。" }
             };
             if (CanReply()) browser.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { request, result }, JsonFormat));
@@ -430,26 +446,41 @@ internal sealed partial class TetraWindow : Form
         string? folder = GetString(body, "folder");
         string? sessionId = GetString(body, "sessionId");
         bool enableSession = body.TryGetProperty("enableSession", out var es) && es.ValueKind == JsonValueKind.True;
+        bool managedTask = body.TryGetProperty("managedTask", out var managed) && managed.ValueKind == JsonValueKind.True;
 
-        if (windowReport is not null)
+        if (managedTask && !managedAgentRuns.TryAdd(agent, runId))
+            return new CliRunResult(false, "", $"成员 {agent} 已有托管任务正在执行，同一 CLI 同时仅允许一次调用。", -1, 0, false, false, false,
+                null, 0, DateTimeOffset.UtcNow.ToString("O"), DateTimeOffset.UtcNow.ToString("O"));
+
+        try
         {
-            return await RunControlledMockCliAsync(runId, agent, prompt, folder, sessionId, enableSession);
-        }
+            if (windowReport is not null)
+            {
+                if (await DevelopmentReplyAsync(runId, agent, mode, prompt, folder) is { } reply) return reply;
+                return await RunControlledMockCliAsync(runId, agent, prompt, folder, sessionId, enableSession);
+            }
 
-        string? model = appSettings.GetModelFor(agent);
-        var result = await cli.RunAsync(
-            runId,
-            agent,
-            prompt,
-            mode,
-            folder,
-            (stream, chunk) => EmitCliStream(runId, stream, chunk),
-            model,
-            appSettings.CliTimeoutSeconds,
-            sessionId,
-            enableSession);
-        NotifyCliFinishedOnUi(agent, result);
-        return result;
+            string? model = appSettings.GetModelFor(agent);
+            var result = await cli.RunAsync(
+                runId,
+                agent,
+                prompt,
+                mode,
+                folder,
+                (stream, chunk) => EmitCliStream(runId, stream, chunk),
+                model,
+                appSettings.CliTimeoutSeconds,
+                sessionId,
+                enableSession,
+                managedTask: managedTask,
+                diffOnly: body.TryGetProperty("manualReview", out _));
+            NotifyCliFinishedOnUi(agent, result);
+            return result;
+        }
+        finally
+        {
+            if (managedTask) managedAgentRuns.TryRemove(new KeyValuePair<string, string>(agent, runId));
+        }
     }
 
     private async Task<object> PingCliAsync(JsonElement body)
@@ -777,6 +808,7 @@ internal sealed partial class TetraWindow : Form
     private async Task<CliRunResult> RunControlledMockCliAsync(
         string runId, string agent, string prompt, string? folder, string? sessionId, bool enableSession)
     {
+        if (ControlledLoopReply(agent, prompt, folder) is { } loopReply) return loopReply;
         if (prompt.Contains("模拟失败", StringComparison.Ordinal))
         {
             await Task.Delay(20);

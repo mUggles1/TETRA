@@ -52,6 +52,7 @@
         },
         openWorktree(checkoutPath) {
             if (!desktop.project?.folder || !checkoutPath) return;
+            if(window.tetraQueue?.busy)return desktop.announce('请先暂停开发队列，再切换 Worktree。');
             rememberCheckout(projectKey(desktop.project), checkoutPath);
             desktop.openProjects();
             switchTab(true);
@@ -282,6 +283,7 @@
 
     async function mutate(type, extras) {
         if (loading || mutating || !snapshot) return false;
+        if(window.tetraQueue?.busy){notice.textContent='请先暂停开发队列，再执行 Git 操作。';return false}
         const project = desktop.project;
         const key = projectKey(project);
         mutating = true;
@@ -340,6 +342,11 @@
     }
     byId('gitRefresh').onclick = () => void refresh();
     worktree.onchange = () => {
+        if(window.tetraQueue?.busy){
+            worktree.value=desktop.workingFolder;
+            notice.textContent='请先暂停开发队列，再切换 Worktree。';
+            return;
+        }
         rememberCheckout(projectKey(desktop.project), worktree.value);
         void refresh();
     };

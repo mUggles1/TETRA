@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <ApplicationIcon>../../outputs/TETRA-T/TETRA-Fold.ico</ApplicationIcon>
-    <Version>1.0.0-rc.1</Version>
+    <Version>1.0.0-rc.4-rev3</Version>
     <NuGetAudit>true</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>

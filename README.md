@@ -2,7 +2,7 @@
 
 # TETRA · 四体协作工作台
 
-**正在测试 v1.0.0-rc.1**　[预发布下载](https://github.com/mUggles1/TETRA/releases/tag/v1.0.0-rc.1) · [新增功能、安装与回退说明](docs/RC1.md)
+**当前源码 v1.0.0-rc.4-rev3**　[并行自主开发系统与恢复说明](docs/RC4.md) · [任务拆解、开发队列与中断恢复](docs/RC3.md) · [单次开发闭环](docs/RC2.md) · [RC1 下载页](https://github.com/mUggles1/TETRA/releases/tag/v1.0.0-rc.1)
 
 以下宣传片和稳定版下载对应 v0.6.0。
 
@@ -20,6 +20,8 @@
 
 - **并行任务**　让两位成员分别回答，在同一个侧栏查看各自的回执。
 - **接力流水线**　先让大白龙实现，再把输出交给大小姐审查。可逐步确认，也可自动继续。长历史会标明裁剪，必需内容超限时会提示你精简。
+- **开发计划**　在协作玩法或任务中心打开计划，本地拆解需求或请只读 CLI 规划。可编辑每项的要求、验收条件和依赖，再整份入队。每项通过实现、测试、只读审查和复测后才继续。重启保留草稿和进度，未确认前不会重新派单。
+- **自动开发闭环**　在流水线选择同名预设，填写可信的项目测试命令。大白龙写入后由 TETRA 跑测试，大小姐只读审查通过后再复测。测试失败或明确退回时自动返工，默认共两次。也可以只点「独立测试」在本机执行，不调用模型。
 - **隔离竞技**　关联 Git 仓库后，在独立 Worktree 中让成员各写一版。运行同一条测试命令，并排查看 Diff，确认后将选中的方案采纳到主工作区。
 
 | 星体 | 成员 | 示例分工 |
@@ -52,6 +54,12 @@
 使用 Windows x64、.NET 9 SDK、Node.js 22 或更高版本和 Git。在仓库根目录的 PowerShell 中执行以下命令。
 
 ```powershell
+node work/tetra-desktop/verify-context.cjs
+node work/tetra-desktop/verify-loop.cjs
+node work/tetra-desktop/verify-planner.cjs
+node work/tetra-desktop/verify-queue.cjs
+node work/tetra-desktop/verify-recovery.cjs
+node work/tetra-desktop/verify-task-center.cjs
 node work/tetra-desktop/build.cjs
 dotnet run --project work/tetra-desktop.Tests -c Release
 dotnet publish work/tetra-desktop/TETRA.csproj -c Release -o dist

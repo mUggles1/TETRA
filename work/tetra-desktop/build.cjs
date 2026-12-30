@@ -39,6 +39,7 @@ const composerTools = `
         </button>
         <div class="composer-hub-menu" id="composerHubMenu" role="menu" aria-label="协作玩法与会话选项" hidden>
           <div class="hub-group-title">协作玩法</div>
+          <button class="hub-item" id="openDevelopment" type="button" role="menuitem">开发计划 <span id="devBadge"></span></button>
           <button class="hub-item" id="openPipeline" type="button" role="menuitem" title="配置多成员次序、每步指令、自动/手动交接与完整上下文接力流水线">接力流水线</button>
           <button class="hub-item" id="openArena" type="button" role="menuitem" title="打开隔离竞技台：统一测试、并排 Diff、指定评审、用户确认采纳、安全回滚与清理">竞技台</button>
           <button class="hub-item" id="openDebate" type="button" role="menuitem" title="发起四体圆桌辩论与投票裁决（或输入 /debate）">圆桌辩论</button>
@@ -253,6 +254,7 @@ const dialog = `
   <header class="desktop-header">
     <h2 id="pipelineTitle">多成员接力流水线</h2>
     <span class="spacer"></span>
+    <button class="desk-button" type="button" id="planFromPipeline">拆解任务</button>
     <button class="desk-button" type="button" id="closePipeline">关闭</button>
   </header>
   <div class="desktop-body">
@@ -266,12 +268,37 @@ const dialog = `
         </select>
         <div class="pipeline-presets">
           <button class="desk-button" type="button" id="autoTeam">智能编队</button>
+          <button class="desk-button pipeline-preset-btn" type="button" data-preset="closedLoop" title="大白龙实现，TETRA 运行测试，大小姐只读审查">自动开发闭环</button>
           <button class="desk-button pipeline-preset-btn" type="button" data-preset="four">四体接力</button>
           <button class="desk-button pipeline-preset-btn" type="button" data-preset="devReview">实现+审查</button>
           <button class="desk-button pipeline-preset-btn" type="button" data-preset="debugFix">排障+修复+审查</button>
         </div>
       </div>
       <small id="pipelineExecHint" class="rules-sub"></small>
+      <section class="workflow-checks" id="workflowChecks" aria-label="项目测试与验收">
+        <div class="check-toolbar">
+          <label class="check-switch"><input type="checkbox" id="pipelineCheckEnabled"> 自动验收</label>
+          <span id="pipelineCheckHint">每次写入后运行项目测试，通过后继续交接</span>
+          <button class="desk-button" id="standaloneOpen" type="button" aria-expanded="false" aria-controls="standalonePanel">独立测试</button>
+        </div>
+        <div class="check-settings" id="pipelineCheckSettings" hidden>
+          <label>项目测试命令<input id="pipelineCheckCommand" class="desk-field" type="text" maxlength="800" spellcheck="false" placeholder="例如 npm test 或 node tests/run.cjs"></label>
+          <label>超时（秒）<input id="pipelineCheckTimeout" class="desk-field" type="number" min="5" max="300" step="1" value="90"></label>
+          <div class="loop-options">
+            <label class="check-switch"><input type="checkbox" id="pipelineAutoRework"> 自动返工</label>
+            <span>测试失败或只读审查退回时，交还实现者修复并重测</span>
+          </div>
+          <label class="loop-limit">返工上限（次）<input id="pipelineReworkLimit" class="desk-field" type="number" min="1" max="5" step="1" value="2" disabled></label>
+        </div>
+        <div class="standalone-panel" id="standalonePanel" hidden>
+          <div class="check-toolbar">
+            <button class="desk-button" type="button" id="standaloneStart">运行测试</button>
+            <button class="desk-button desk-danger" type="button" id="standaloneStop" hidden>停止</button>
+            <span id="standaloneStatus" role="status">本机执行，不调用 AI，不改变成员权限</span>
+          </div>
+          <div id="standaloneResults"></div>
+        </div>
+      </section>
     </div>
     <section class="pipeline-config-section" aria-label="步骤编排">
       <div class="pipeline-section-head">
@@ -407,7 +434,8 @@ const workspaceScript = fs.readFileSync(path.join(__dirname, 'workspace.js'), 'u
 const usageScript = fs.readFileSync(path.join(__dirname, 'usage.js'), 'utf8');
 const rulesMcpScript = fs.readFileSync(path.join(__dirname, 'rules-mcp.js'), 'utf8');
 const gitScript = fs.readFileSync(path.join(__dirname, 'git.js'), 'utf8');
-const pipelineScript = fs.readFileSync(path.join(__dirname, 'pipeline.js'), 'utf8');
+const pipelineScript = ['workflow-loop.js','workflow-checks.js','pipeline.js','development-plan.js','development-queue.js',
+    'development-scheduler.js','development-recovery.js','development.js','development-queue-view.js','development-integration.js'].map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')).join('\n');
 const arenaScript = fs.readFileSync(path.join(__dirname, 'context.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'arena.js'), 'utf8');
 const rosterScript = fs.readFileSync(path.join(__dirname, 'roster.js'), 'utf8');
 const debateScript = fs.readFileSync(path.join(__dirname, 'debate.js'), 'utf8');
@@ -417,7 +445,7 @@ const opening = '<script id="eclipseShader" type="text/plain">' +
     fs.readFileSync(path.join(__dirname, 'opening.js'), 'utf8') + '</script>';
 const html = buildHtml({
     '<!--TETRA_SLOT:HEAD_EXTRA-->': '<meta http-equiv="Content-Security-Policy" content="' + policy + '">',
-    '<!--TETRA_SLOT:STYLE_EXTRA-->': '\n' + fs.readFileSync(path.join(__dirname, 'desktop.css'), 'utf8'),
+    '<!--TETRA_SLOT:STYLE_EXTRA-->': '\n' + ['desktop.css','development.css'].map(file=>fs.readFileSync(path.join(__dirname,file),'utf8')).join('\n'),
     '<!--TETRA_SLOT:PROJECT-->': '<button class="project" id="workspacePicker" type="button" aria-label="打开项目与任务"><i data-icon="folder"></i><span id="activeProjectName">我的工作区</span></button>',
     '<!--TETRA_SLOT:HEADER_RIGHT-->': '<button class="model-state desktop-toggle" id="toggleSky" type="button" title="切换真实星座连线与中文星名（快捷键 C）">✦ 星图</button><button class="model-state desktop-toggle" id="desktopGit" type="button" aria-label="打开 Git 与 Worktree"><svg class="git-btn-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0-6c0-4 12-2 12-6"></path></svg><span class="git-btn-label">Git</span><i class="git-dirty-dot" hidden></i></button><button class="model-state desktop-toggle" id="desktopConnections" type="button"><b></b><span>桌面连接</span></button>',
     '<!--TETRA_SLOT:DEMO_BTN-->': '<i data-icon="chat"></i><span>打开桌面连接</span>',

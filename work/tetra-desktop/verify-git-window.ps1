@@ -37,7 +37,11 @@ $process = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hi
 if (!$process.WaitForExit(180000)) { throw "Git window verification timed out. Fixture at $run" }
 $payload = Get-Content -LiteralPath $report -Raw
 $result = ConvertFrom-Json $payload
-if (!$result.ok -or !$result.gitView -or !$result.registration.cliEnabled) { throw $payload }
+if (!$result.ok -or !$result.gitView -or !$result.registration.cliEnabled -or !$result.pipelineFlow -or
+    !$result.arenaWorkbench -or !$result.workflowChecks -or !$result.workflowLoop -or
+    !$result.independentTests -or !$result.taskCenterRefresh -or !$result.developmentPlan -or
+    !$result.developmentQueue -or !$result.restartRecovery -or !$result.parallelSchedule -or
+    !$result.worktreeIsolation -or !$result.batchIntegration) { throw $payload }
 if ((& git -C $repo branch --show-current) -ne 'main' -or
     !([IO.File]::ReadAllText($text).Contains('working line')) -or
     (Test-Path -LiteralPath (Join-Path $run 'review-copy'))) {

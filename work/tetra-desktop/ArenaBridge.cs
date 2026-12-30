@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Text;
 using System.Text.Json;
 
 internal sealed record ArenaTestSlotInput(string Agent, string Branch, string Path);
@@ -27,7 +25,6 @@ internal sealed record ArenaUnifiedTestResponse(
 internal sealed class ArenaBridge
 {
     private const int MaxCommandLength = 800;
-    private const int MaxOutputChars = 64_000;
     private const int DefaultTimeoutSeconds = 90;
     private const int MinTimeoutSeconds = 5;
     private const int MaxTimeoutSeconds = 300;
@@ -104,74 +101,12 @@ internal sealed class ArenaBridge
     }
 
     private static async Task<ArenaTestSlotResult> RunSingleSlotAsync(
-        ArenaTestSlotInput slot,
-        string command,
-        int timeoutSeconds)
+        ArenaTestSlotInput slot, string command, int timeoutSeconds)
     {
-        var watch = Stopwatch.StartNew();
-        try
-        {
-            string cmdExe = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
-            var start = new ProcessStartInfo(cmdExe)
-            {
-                WorkingDirectory = slot.Path,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                StandardOutputEncoding = Encoding.UTF8,
-                StandardErrorEncoding = Encoding.UTF8,
-                // cmd.exe 不识别 .NET ArgumentList 的 \" 转义，/s 会精确剥离最外层一对引号并原样保留内部引号参数
-                Arguments = $"/d /s /c \"{command}\""
-            };
-            // 清理继承的 Git 环境变量，防止误读主仓库索引
-            foreach (string key in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE" })
-                start.Environment.Remove(key);
-            start.Environment["CI"] = "1";
-            start.Environment["NO_COLOR"] = "1";
-
-            using var proc = Process.Start(start);
-            if (proc is null)
-            {
-                return new ArenaTestSlotResult(slot.Agent, slot.Branch, slot.Path, false, -1,
-                    watch.ElapsedMilliseconds, false, false, "", "无法启动测试进程。");
-            }
-            proc.StandardInput.Close();
-
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-            var outTask = ReadBoundedAsync(proc.StandardOutput, MaxOutputChars, cts.Token);
-            var errTask = ReadBoundedAsync(proc.StandardError, 16_000, cts.Token);
-            bool timedOut = false;
-            try
-            {
-                await Task.WhenAll(outTask, errTask, proc.WaitForExitAsync(cts.Token));
-            }
-            catch (OperationCanceledException)
-            {
-                timedOut = true;
-                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-                try { await proc.WaitForExitAsync(CancellationToken.None); } catch { }
-            }
-
-            string stdOut = outTask.IsCompletedSuccessfully ? outTask.Result.Text : "";
-            string stdErr = errTask.IsCompletedSuccessfully ? errTask.Result.Text : "";
-            bool truncated = (outTask.IsCompletedSuccessfully && outTask.Result.Truncated) ||
-                             (errTask.IsCompletedSuccessfully && errTask.Result.Truncated);
-            string combined = CombineOutput(stdOut, stdErr);
-            int exitCode = timedOut ? -1 : proc.ExitCode;
-            bool ok = !timedOut && exitCode == 0;
-            string summary = timedOut
-                ? $"测试超时（>{timeoutSeconds}s）"
-                : ok ? $"通过（{watch.Elapsed.TotalSeconds:F1}s）" : $"失败（退出码 {exitCode} · {watch.Elapsed.TotalSeconds:F1}s）";
-            return new ArenaTestSlotResult(slot.Agent, slot.Branch, slot.Path, ok, exitCode,
-                watch.ElapsedMilliseconds, timedOut, truncated, combined, summary);
-        }
-        catch (Exception ex)
-        {
-            return new ArenaTestSlotResult(slot.Agent, slot.Branch, slot.Path, false, -1,
-                watch.ElapsedMilliseconds, false, false, ex.Message, "执行测试命令异常");
-        }
+        var result = await ProjectTestRunner.ExecuteAsync(slot.Path,command,timeoutSeconds,
+            CancellationToken.None,logLimit:80_000);
+        return new(slot.Agent,slot.Branch,slot.Path,result.Ok,result.ExitCode,result.DurationMs,
+            result.TimedOut,result.Truncated,result.Output,result.Status);
     }
 
     private static List<ArenaTestSlotInput> ParseSlots(JsonElement body)
@@ -190,30 +125,6 @@ internal sealed class ArenaBridge
                 list.Add(new ArenaTestSlotInput(agent, branch, Path.GetFullPath(path)));
         }
         return list;
-    }
-
-    private static async Task<(string Text, bool Truncated)> ReadBoundedAsync(StreamReader reader, int limit, CancellationToken token)
-    {
-        var sb = new StringBuilder();
-        var buf = new char[2048];
-        bool truncated = false;
-        int n;
-        while ((n = await reader.ReadAsync(buf.AsMemory(), token)) != 0)
-        {
-            int take = Math.Min(n, Math.Max(0, limit - sb.Length));
-            if (take > 0) sb.Append(buf, 0, take);
-            if (take < n) truncated = true;
-        }
-        return (sb.ToString(), truncated);
-    }
-
-    private static string CombineOutput(string stdOut, string stdErr)
-    {
-        string a = stdOut.Trim();
-        string b = stdErr.Trim();
-        if (a.Length == 0) return b;
-        if (b.Length == 0) return a;
-        return a + "\n--- stderr ---\n" + b;
     }
 
     private static ArenaUnifiedTestResponse Fail(string command, string status) =>

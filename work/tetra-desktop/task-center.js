@@ -3,7 +3,7 @@
     const dialog = document.createElement('dialog');
     dialog.id = 'taskCenter';
     dialog.className = 'desktop-dialog';
-    dialog.innerHTML = `<header><strong>任务中心</strong><span>CTRL + J</span><button class="desk-button">关闭</button></header>
+    dialog.innerHTML = `<header><strong>任务中心</strong><span>CTRL + J</span><button class="desk-button" id="taskCenterResults">查看本批成果</button><button class="desk-button" id="taskCenterDev">开发计划</button><button class="desk-button" id="taskCenterClose">关闭</button></header>
         <div class="tc-toolbar"><input class="desk-field" type="search" placeholder="搜索项目、任务、结果或编号" aria-label="搜索任务">
         <select class="desk-field" aria-label="状态筛选"><option value="">全部状态</option></select></div>
         <form class="tc-toolbar"><select class="desk-field" aria-label="入队成员"></select><input required class="desk-field" maxlength="3500" placeholder="为当前项目添加待办，执行前可编辑" aria-label="待办内容"><button class="desk-button">加入队列</button></form>
@@ -26,7 +26,9 @@
         const names=new Map(projects.map(p=>[p.id,p.name]));
         const rows=projects.flatMap(p=>(p.taskQueue||[]).map(t=>({...t,projectId:p.id,state:'排队中'})));
         for (const h of handoffs) {
-            const state=jobs.has(h.runId)?'运行中':h.cliState==='cancelled'?'已取消':
+            const state=jobs.has(h.runId)||window.tetraPipeline?.testing(h.id)?'运行中':h.cliState==='cancelled'?'已取消':
+                h.testResult?.cancelled?'已取消':h.testPending?'已中断':h.testResult?.ok===false?'失败':
+                h.reviewResult && h.reviewResult.verdict!=='pass'?'失败':
                 ['timeout','failed'].includes(h.cliState)?'失败':h.receipt || h.cliState==='ok'?'已完成':
                 h.mode==='cli'?'已中断':h.sentAt?'待回执':'待交接';
             rows.push({...h,state});
@@ -36,7 +38,9 @@
         const q=search.value.toLowerCase().trim();
         const visible=rows.filter(r=>(!filter.value||filter.value===r.state) &&
             [r.id,names.get(r.projectId),r.task,title(r.agent),r.receipt].join(' ').toLowerCase().includes(q));
-        const key=JSON.stringify([q,api.getExecutionMode(),filter.value,visible.map(r=>[r.id,r.state,r.receipt?.length]),api.project.id]);
+        const key=JSON.stringify([q,api.getExecutionMode(),filter.value,visible.map(r=>[r.id,r.state,r.receipt,r.error,
+            r.testResult?.at,r.testResult?.status,r.testResult?.output]),api.project.id,api.project.name,
+            [...names.entries()]]);
         if(last===key) {
             for(const p of list.querySelectorAll('[data-live]')) p.textContent=jobs.get(p.dataset.live)?.output || '等待输出…';
             return;
@@ -50,6 +54,9 @@
             card.append(el('small',[names.get(r.projectId),title(r.agent),r.state,'#'+r.id?.slice(0,8),r.at && new Date(r.at).toLocaleString(),r.durationMs && (r.durationMs/1000).toFixed(1)+' s'].filter(Boolean).join('   ·   ')));
             card.append(el('p',r.task));
             if(r.worktreePath) card.append(el('small',r.worktreePath));
+            if(r.testResult) card.append(window.TetraChecks.renderResult(r.testResult));
+            if(r.reviewResult) card.append(el('small',r.reviewResult.verdict==='pass'?'审查通过':
+                r.reviewResult.verdict==='rework'?'审查退回':'审查未确认'));
             if(r.receipt||r.error||jobs.has(r.runId)){
                 const detail=el('details','');
                 const output=el('pre',r.receipt||r.error||jobs.get(r.runId)?.output||'等待输出…');
@@ -76,6 +83,8 @@
                     editor.focus();
                 });
             }
+            if(r.state==='排队中' && r.projectId===api.project.id)
+                action('拆解为计划',()=>window.tetraDevelopment.open(r.task));
             if(r.state==='排队中' && r.projectId===api.project.id && api.getExecutionMode()==='cli')
                 action('执行此任务',async()=>{
                     if(!confirm('通过当前 CLI 执行 '+title(r.agent)+' 的任务？权限：'+api.getPermissionMode()+'。可能消耗模型额度。'))return;
@@ -102,7 +111,9 @@
         } catch(e){status.textContent='无法保存任务，请检查工作区容量。';}
     };
     search.oninput=filter.onchange=render;
-    dialog.querySelector('button').onclick=()=>dialog.close();
+    dialog.querySelector('#taskCenterClose').onclick=()=>dialog.close();
+    dialog.querySelector('#taskCenterDev').onclick=()=>window.tetraDevelopment.open();
+    dialog.querySelector('#taskCenterResults').onclick=()=>window.tetraIntegration?.open();
     dialog.onclose=()=>clearInterval(timer);
     const open=()=>{if(dialog.open)return;last='';dialog.showModal();render();timer=setInterval(render,800);search.focus();};
     document.getElementById('openTaskCenter').onclick=open;

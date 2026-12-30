@@ -374,6 +374,11 @@
     }
 
     async function switchProject(id, change = () => {}) {
+        if(window.tetraQueue?.busy) {
+            projectSelect.value=activeId;
+            announce('请先暂停开发队列，再切换项目。');
+            return;
+        }
         workspace = await store.update(state => {
             change(state);
             state.activeId = id;
@@ -403,6 +408,9 @@
     }
 
     function request(type, extras = {}) {
+        if(window.tetraQueue?.busy && ((type==='cliRun' && !activeRuns.get(extras.runId)?.developmentTaskId) ||
+            type==='arenaRunTests' || type==='cliPing'))
+            return Promise.resolve({ok:false,status:'开发队列执行中，请先暂停队列。'});
         if ((type==='cliRun'||type==='cliPing') && window.tetraCosts?.warn(extras.agent) &&
             !confirm('近七日估算已达到预算。仍要调用此成员吗？')) {
             return Promise.resolve({ok:false,cancelled:true,status:'已取消超预算调用。'});
@@ -412,7 +420,8 @@
         return new Promise(resolve => {
             const cliRunTimeoutMs = (Math.max(30, Number(appSettings.cliTimeoutSeconds) || 180) + 30) * 1000;
             const timeout = type === 'cliRun' ? cliRunTimeoutMs
-                : type === 'arenaRunTests' ? 315_000
+                : type === 'arenaRunTests' || type === 'testRun' ? 330_000
+                : type === 'testPrepare' ? 60_000
                 : type === 'cliPing' ? 65_000
                 : type === 'agentUsage' ? 28_000
                 : type.startsWith('git') ? 120_000
@@ -483,7 +492,7 @@
 
     window.TetraMessageSource = projectHistory;
     window.tetraDesktop = {
-        request, openProjects: showProjects, projectHistory, switchProject,
+        request, openProjects: showProjects, projectHistory, switchProject, refreshConnections,
         members: ids.map((id,i)=>({id,name:names[i]})),
         async runQueued(id) {
             const item = activeProject().taskQueue?.find(t=>t.id===id);
@@ -492,8 +501,8 @@
         },
         runningTasks: () => new Map([...activeRuns].map(([id,meta])=>[id,{...meta,output:liveStreams.get(id)}])),
         renderRecords, flashTransfer, announce, savePreferences,
-        async updateWorkspace(change) {
-            workspace = await store.update(change);
+        async updateWorkspace(change,durable=false) {
+            workspace = await store.update(change,durable);
             return workspace;
         },
         getExecutionMode: () => executionMode.value,
@@ -922,14 +931,20 @@
             const heading = make('div', 'record-heading');
             const cliFailedState = item.cliState === 'failed' || item.cliState === 'timeout' || item.cliState === 'cancelled'
                 ? item.cliState : null;
-            const stateLabel = cliFailedState === 'failed' ? '执行失败'
+            const stateLabel = item.testResult ? (item.testResult.ok ? '验收通过' : '验收未通过')
+                : item.testPending ? '待验收'
+                : item.reviewResult ? (item.reviewResult.verdict === 'pass' ? '审查通过'
+                    : item.reviewResult.verdict === 'rework' ? '审查退回' : '审查未确认')
+                : cliFailedState === 'failed' ? '执行失败'
                 : cliFailedState === 'timeout' ? '执行超时'
                 : cliFailedState === 'cancelled' ? '已中止'
                 : item.receipt ? '已录入回执'
                 : item.sentAt ? '已发送 · 待回执'
                 : '待在客户端发送';
             const status = make('span', 'record-state', stateLabel);
-            status.dataset.state = cliFailedState ?? (item.receipt ? 'received' : item.sentAt ? 'sent' : 'pending');
+            status.dataset.state = item.testResult?.ok === false || (item.reviewResult && item.reviewResult.verdict !== 'pass')
+                ? 'failed' : item.testPending ? 'pending'
+                : cliFailedState ?? (item.receipt ? 'received' : item.sentAt ? 'sent' : 'pending');
             const method = item.mode === 'draft' ? '已交接草稿' : '已复制任务';
             const timeText = new Date(item.at).toLocaleString('zh-CN', { month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' })
                 + (typeof item.durationMs === 'number' && item.durationMs > 0 ? ` · ${(item.durationMs / 1000).toFixed(1)}s` : '');
@@ -937,6 +952,7 @@
             if (item.worktreeBranch) heading.append(make('span', 'record-branch', item.worktreeBranch));
             heading.append(status);
             card.append(heading, make('p', '', item.task));
+            if (item.testResult && window.TetraChecks) card.append(window.TetraChecks.renderResult(item.testResult));
             if (item.receipt) {
                 card.append(make('blockquote', '', item.receipt));
                 if (cliFailedState && item.error) card.append(make('div', 'record-error', item.error));
@@ -1101,6 +1117,8 @@
     function buildConversationHistory(projectId, agentId, agentName) {
         const recent = workspace.handoffs
             .filter(item => item.projectId === projectId && item.agent === agentId && item.receipt
+                && !item.testPending && item.testResult?.ok !== false
+                && (!item.reviewResult || item.reviewResult.verdict === 'pass')
                 && item.cliState !== 'failed' && item.cliState !== 'timeout' && item.cliState !== 'cancelled')
             .slice(0, 4)
             .reverse();
@@ -1117,6 +1135,10 @@
     }
 
     async function dispatchCliDirect(targets, draft, originalEditorText = null, queuedId = null) {
+        if(window.tetraQueue?.busy) {
+            announce('开发队列正在执行，请在队列暂停后再派单。');
+            return false;
+        }
         const project = activeProject();
         const projectId = project.id;
         const blocked = targets.filter(i=>connectionData?.desktopOnly?.includes(ids[i]));
@@ -1543,6 +1565,7 @@
     byId('newProject').onclick = () => openProjectForm('create');
     if (renameProjectBtn) renameProjectBtn.onclick = () => openProjectForm('rename');
     if (deleteProjectBtn) deleteProjectBtn.onclick = async () => {
+        if(window.tetraQueue?.busy)return announce('请先暂停开发队列，再删除项目。');
         const project = activeProject();
         if (project.id === store.defaultProject.id) return;
         const count = workspace.handoffs.filter(item => item.projectId === project.id).length;
@@ -1602,6 +1625,7 @@
 
     // 规则同步与 MCP 巡检面板已拆分至 rules-mcp.js
     byId('chooseProjectFolder').onclick = async event => {
+        if(window.tetraQueue?.busy)return announce('请先暂停开发队列，再更改目录。');
         const button = event.currentTarget;
         const project = activeProject();
         button.disabled = true;
@@ -1630,6 +1654,9 @@
         } finally { button.disabled = false; }
     };
     byId('importWorkspace').onclick = async event => {
+        if(window.tetraQueue?.busy)return announce('请先暂停开发队列，再导入工作区。');
+        if(window.tetraDevelopment?.saving || window.tetraDevelopment?.planning)
+            return announce('请等待当前开发计划保存或只读规划完成，再导入工作区。');
         const button = event.currentTarget;
         button.disabled = true;
         try {
@@ -1643,6 +1670,7 @@
                 receiptDrafts.clear();
                 editor.value = '';
                 if (result.settings) applyLoadedSettings(result.settings);
+                document.dispatchEvent(new Event('tetra-workspace-imported'));
                 renderWorkspace();
             }
             if (result.status) projectStatus(result.status);
@@ -1671,7 +1699,9 @@
             while (pendingDiskSave) {
                 const job = pendingDiskSave;
                 pendingDiskSave = null;
-                const result = await request('workspaceSave', { data: job.data, revision: job.seq });
+                const result = await request('workspaceSave', { data: job.data, revision: job.seq })
+                    .catch(()=>({ok:false,status:'工作区磁盘保存失败。'}));
+                for(const resolve of job.waiters)resolve(result.ok===true && !result.skipped);
                 if (!pendingDiskSave && job.seq === diskSaveSeq) {
                     const error = result.ok && !result.skipped ? '' : result.status || '工作区未保存到磁盘。';
                     showCapacity(job.data, error);
@@ -1693,16 +1723,20 @@
     }
     function enqueueDiskSave(state) {
         const seq = ++diskSaveSeq;
-        pendingDiskSave = { seq, data: JSON.stringify(state) };
+        const waiters=pendingDiskSave?.waiters || [];
+        const ack=new Promise(resolve=>waiters.push(resolve));
+        pendingDiskSave = { seq, data: JSON.stringify(state), waiters };
         void flushDiskSaveQueue();
+        return ack;
     }
     store.setPersister(enqueueDiskSave);
     async function hydrateWorkspaceFromDisk() {
         const startSeq = diskSaveSeq;
         const result = await request('workspaceLoad');
-        if (!result.ok || startSeq !== diskSaveSeq) return;
+        if (!result.ok || startSeq !== diskSaveSeq) return false;
         if (result.found && result.data) {
             showCapacity(result.data);
+            if(result.recovered)announce('主工作区文件异常，已读取上一份可用备份。请核对开发队列与文件改动。');
             try {
                 const diskState = JSON.parse(result.data);
                 if (JSON.stringify(diskState) !== JSON.stringify(workspace)) {
@@ -1710,16 +1744,17 @@
                     activeId = workspace.activeId;
                     renderWorkspace();
                 }
-            } catch { /* 磁盘数据异常时保留当前本地视图 */ }
+            } catch { return false; }
         } else {
-            enqueueDiskSave(workspace);
+            return enqueueDiskSave(workspace);
         }
+        return true;
     }
     try {
         workspace = store.read();
         activeId = workspace.activeId;
     } catch { announce('无法读取本机项目记录。'); }
     renderWorkspace();
-    void hydrateWorkspaceFromDisk();
+    window.tetraDesktop.ready=hydrateWorkspaceFromDisk();
     void refreshConnections();
 })();

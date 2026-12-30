@@ -1059,5 +1059,27 @@ Test("AppDataStore: 个性化配置统一持久化与备份导出导入兼容", 
     }
 });
 
+Test("WorkflowTestBridge: 实际退出码、项目授权、取消、并发、超时与日志脱敏", WorkflowChecks.Run);
+Test("WorkflowTestBridge: 任务/轮次票据防串用、多 Worktree 并发与 PID/UTC 时间线", WorkflowChecks.TaskTicketBindingAndMetadata);
+Test("GitDevelopmentWorktree: 中文空格括号路径、脏区拒绝、A+B 合成 C、冲突拦截、外部改动失效与安全清理", DevWorktreeChecks.Run);
+Test("GitDevelopmentIntegration: 依赖合成、跳步拦阻、联合测试门禁、漂移检测、仅写工作区采纳、冲突解决与保护用户改动的回滚", DevIntegrationChecks.Run);
+Test("ProjectTestRunner: 超长双流、末行错误、敏感值、跨授权互斥与子进程退出", WorkflowChecks.Independent);
+Test("ChildProcessJob: 关闭任务句柄立即结束受管进程", () =>
+{
+    using var job=new ChildProcessJob();
+    using var child=Process.Start(new ProcessStartInfo("node.exe")
+    {
+        UseShellExecute=false,CreateNoWindow=true,Arguments="-e \"setTimeout(()=>{},30000)\""
+    })!;
+    try
+    {
+        job.Attach(child);
+        Assert(!child.WaitForExit(200),"子进程未按预期启动");
+        job.Dispose();
+        Assert(child.WaitForExit(4000),"任务句柄关闭后仍然存在活动进程");
+    }
+    finally { if(!child.HasExited)child.Kill(true); }
+});
+
 Console.WriteLine($"Summary: {passed} passed, {failed} failed.");
 return failed == 0 ? 0 : 1;

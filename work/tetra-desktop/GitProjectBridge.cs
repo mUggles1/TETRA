@@ -49,10 +49,20 @@ internal sealed partial class GitProjectBridge
     private static readonly string[] DiffArgs =
         ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--ignore-submodules=none"];
     private readonly SemaphoreSlim operation = new(1);
+    private readonly SemaphoreSlim readGate = new(4);
+
+    private static bool IsReadOnlyOperation(string type) => type is
+        "gitStatus" or "gitDiff" or "gitCompare" or
+        "gitDevPreflight" or "gitDevInspect" or "gitDevInspectAdoption";
 
     public async Task<object> Handle(string type, JsonElement body)
     {
-        await operation.WaitAsync();
+        if (type == "gitDevIntegrationTest")
+            return await HandleDevIntegrationTestUnlockedAsync(body);
+
+        // 只读操作均携带 --no-optional-locks 且不写入主仓库索引/引用，避免被大仓库 Worktree 创建或联合测试长时间阻塞。
+        SemaphoreSlim gate = IsReadOnlyOperation(type) ? readGate : operation;
+        await gate.WaitAsync();
         try
         {
             string? folder = Field(body, "folder");
@@ -63,7 +73,11 @@ internal sealed partial class GitProjectBridge
             if (rootResult.ExitCode != 0)
             {
                 if (rootResult.Error.Contains("not a git repository", StringComparison.Ordinal))
+                {
+                    if (type == "gitDevPreflight")
+                        return new { ok = true, isGit = false, clean = false, canIsolate = false, reasons = new[] { "当前目录不是 Git 仓库，将保持原串行目录模式。" } };
                     return Failure("关联的文件夹不在 Git 工作区内。");
+                }
                 throw new GitProblem(rootResult.Error.Trim());
             }
             string root = Path.GetFullPath(rootResult.Output.TrimEnd('\r', '\n'));
@@ -95,6 +109,17 @@ internal sealed partial class GitProjectBridge
                 "gitArenaAdopt" => await AdoptArenaSlot(git, root, worktrees, body),
                 "gitArenaRollback" => await RollbackArenaAdoption(git, root, body),
                 "gitArenaCleanup" => await CleanupArena(git, root, worktrees, body),
+                "gitDevPreflight" => await DevPreflight(git, root, checkout),
+                "gitDevCreateWorktree" => await DevCreateWorktree(git, root, checkout, body),
+                "gitDevSnapshot" => await DevSnapshot(git, root, worktrees, body),
+                "gitDevInspect" => await DevInspect(git, root, worktrees, body),
+                "gitDevCleanup" => await DevCleanup(git, root, worktrees, body),
+                "gitDevPreview" => await DevPreview(git, root, checkout, body),
+                "gitDevConflictWorktree" => await DevConflictWorktree(git, root, body),
+                "gitDevAdoptPrepare" => await DevAdoptPrepare(git, root, checkout, body),
+                "gitDevInspectAdoption" => await DevInspectAdoption(git, checkout, body),
+                "gitDevAdopt" => await DevAdopt(git, root, checkout, body),
+                "gitDevRollback" => await DevRollback(git, root, checkout, body),
                 _ => Failure("未知的 Git 操作。")
             };
         }
@@ -104,7 +129,85 @@ internal sealed partial class GitProjectBridge
         {
             return Failure("无法访问本机 Git 工作区。");
         }
-        finally { operation.Release(); }
+        finally { gate.Release(); }
+    }
+
+    // 联合测试仅在创建与移除临时隔离工作树时短暂持有互斥锁，运行耗时外部测试命令期间完全释放锁，避免阻塞界面其他 Git 读写。
+    private async Task<object> HandleDevIntegrationTestUnlockedAsync(JsonElement body)
+    {
+        string? git = null;
+        string? root = null;
+        string? intDir = null;
+        string? integrationCommit = null;
+        string? command = null;
+        int timeoutSeconds = 90;
+        bool created = false;
+        try
+        {
+            await operation.WaitAsync();
+            try
+            {
+                string? folder = Field(body, "folder");
+                if (folder is null || !Path.IsPathFullyQualified(folder) || !Directory.Exists(folder))
+                    return Failure("请先关联一个可用的项目文件夹。");
+                git = FindGit() ?? throw new GitProblem("找不到 Git for Windows。请安装 Git 并重新打开 TETRA。");
+                var rootResult = await Run(git, folder, ["rev-parse", "--show-toplevel"]);
+                if (rootResult.ExitCode != 0)
+                {
+                    if (rootResult.Error.Contains("not a git repository", StringComparison.Ordinal))
+                        return Failure("关联的文件夹不在 Git 工作区内。");
+                    throw new GitProblem(rootResult.Error.Trim());
+                }
+                root = Path.GetFullPath(rootResult.Output.TrimEnd('\r', '\n'));
+                var prep = await DevIntegrationTestPrepareAsync(git, root, body);
+                if (!prep.Ok) return Failure(prep.Error!);
+                intDir = prep.IntDir!;
+                integrationCommit = prep.IntegrationCommit!;
+                command = prep.Command!;
+                timeoutSeconds = prep.TimeoutSeconds;
+                created = true;
+            }
+            finally { operation.Release(); }
+
+            var env = new Dictionary<string, string>(StringComparer.Ordinal) { ["TETRA_TEST_STAGE"] = "integration" };
+            var outcome = await ProjectTestRunner.ExecuteAsync(intDir!, command!, timeoutSeconds, CancellationToken.None, extraEnv: env);
+            return new
+            {
+                ok = outcome.Ok,
+                started = outcome.Started,
+                exitCode = outcome.ExitCode,
+                durationMs = outcome.DurationMs,
+                timedOut = outcome.TimedOut,
+                cancelled = outcome.Cancelled,
+                truncated = outcome.Truncated,
+                processId = outcome.ProcessId,
+                startedAtUtc = outcome.StartedAtUtc,
+                endedAtUtc = outcome.EndedAtUtc,
+                output = outcome.Output,
+                integrationCommit,
+                status = outcome.Ok ? $"联合测试通过（退出码 0，{(outcome.DurationMs / 1000.0):0.1}s）" : $"联合测试未通过（{outcome.Status}），已阻止采纳。"
+            };
+        }
+        catch (GitProblem error) { return Failure(error.Message); }
+        catch (OperationCanceledException) { return Failure("Git 操作超时，请刷新后检查仓库状态。"); }
+        catch (Exception error) when (error is IOException or ArgumentException or Win32Exception or UnauthorizedAccessException)
+        {
+            return Failure("无法访问本机 Git 工作区。");
+        }
+        finally
+        {
+            if (created && git is not null && root is not null && intDir is not null)
+            {
+                await operation.WaitAsync();
+                try
+                {
+                    // Remove only the registered disposable test checkout. A lock or a Git refusal
+                    // must never trigger a recursive fallback or pruning of another worktree.
+                    try { await Run(git, root, ["worktree", "remove", "--force", "--", intDir]); } catch { }
+                }
+                finally { operation.Release(); }
+            }
+        }
     }
 
     private static async Task<object> Snapshot(string git, string root, string checkout, List<Worktree> worktrees)
@@ -416,7 +519,7 @@ internal sealed partial class GitProjectBridge
         return result;
     }
 
-    private static async Task<GitResult> Run(string git, string folder, string[] args)
+    private static async Task<GitResult> Run(string git, string folder, string[] args, IReadOnlyDictionary<string, string>? extraEnv = null)
     {
         var start = new ProcessStartInfo(git)
         {
@@ -439,6 +542,10 @@ internal sealed partial class GitProjectBridge
         start.Environment["GIT_TERMINAL_PROMPT"] = "0";
         start.Environment["GIT_NO_LAZY_FETCH"] = "1";
         start.Environment["GIT_LFS_SKIP_SMUDGE"] = "1";
+        if (extraEnv is not null)
+        {
+            foreach (var kv in extraEnv) start.Environment[kv.Key] = kv.Value;
+        }
         using var process = Process.Start(start) ?? throw new GitProblem("无法启动 Git。");
         process.StandardInput.Close();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
@@ -447,6 +554,59 @@ internal sealed partial class GitProjectBridge
         try
         {
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(timeout.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync();
+            throw;
+        }
+        return new GitResult(process.ExitCode, stdout.Result.Text, stderr.Result.Text, stdout.Result.Truncated);
+    }
+
+    private static async Task<GitResult> RunWithStdinAsync(
+        string git, string folder, string[] args, byte[] stdinBytes, IReadOnlyDictionary<string, string>? extraEnv = null, int timeoutSeconds = 60)
+    {
+        var start = new ProcessStartInfo(git)
+        {
+            WorkingDirectory = folder, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        if (args[0] != "stash") start.ArgumentList.Add("--literal-pathspecs");
+        foreach (string arg in new[] { "--no-pager", "--no-optional-locks",
+            "-c", "core.fsmonitor=false", "-c", "core.hooksPath=NUL", "-c", "core.quotePath=false" })
+            start.ArgumentList.Add(arg);
+        foreach (string arg in args) start.ArgumentList.Add(arg);
+        foreach (string key in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
+            "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX",
+            "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS" })
+            start.Environment.Remove(key);
+        start.Environment["LC_ALL"] = "C";
+        start.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        start.Environment["GIT_NO_LAZY_FETCH"] = "1";
+        start.Environment["GIT_LFS_SKIP_SMUDGE"] = "1";
+        if (extraEnv is not null)
+        {
+            foreach (var kv in extraEnv) start.Environment[kv.Key] = kv.Value;
+        }
+        using var process = Process.Start(start) ?? throw new GitProblem("无法启动 Git。");
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        var writeTask = Task.Run(async () =>
+        {
+            try
+            {
+                await process.StandardInput.BaseStream.WriteAsync(stdinBytes, timeout.Token);
+                await process.StandardInput.BaseStream.FlushAsync(timeout.Token);
+            }
+            catch { }
+            finally { try { process.StandardInput.Close(); } catch { } }
+        }, timeout.Token);
+        var stdout = ReadBounded(process.StandardOutput, OutputLimit, timeout.Token);
+        var stderr = ReadBounded(process.StandardError, 6000, timeout.Token);
+        try
+        {
+            await Task.WhenAll(writeTask, stdout, stderr, process.WaitForExitAsync(timeout.Token));
         }
         catch (OperationCanceledException)
         {

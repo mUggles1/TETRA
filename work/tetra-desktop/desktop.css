@@ -646,6 +646,35 @@ details.git-group[open] > summary { margin-bottom:2px; }
 .pipeline-mode-label { font-size:12.5px; color: var(--muted); }
 .pipeline-handoff-select { max-width:300px; }
 .pipeline-presets { display:flex; align-items:center; gap:6px; margin-left:auto; flex-wrap:wrap; }
+.pipeline-presets [data-preset="closedLoop"] {color:#dddaff;border-color:#6b62a8;background:#2b2652}
+.pipeline-presets [data-preset="closedLoop"]:hover {background:#3c336d}
+.workflow-checks {border:1px solid #35344e;background:linear-gradient(105deg,#1c1d34,#101527);border-radius:12px;padding:12px 14px}
+.check-toolbar {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.check-switch {display:flex;align-items:center;gap:7px;color:#e0d8ff;font-size:13px;font-weight:650;cursor:pointer}
+.check-switch input {accent-color:#b5a0ff;margin:0;width:15px;height:15px}
+#pipelineCheckHint {color:#abb5d1;font-size:12px}
+#standaloneOpen {margin-left:auto}
+#standaloneOpen[aria-expanded="true"] {background:#272441;color:#d7c8ff;border-color:#61588c}
+.standalone-panel:not([hidden]) {display:grid;gap:8px;margin-top:12px;font-size:12px;color:#abb5d1}
+#standaloneResults {display:grid;min-width:0;gap:6px;overflow-wrap:anywhere}
+#standaloneResults:empty {display:none}
+.check-settings[data-auto="false"] :is(.loop-options,.loop-limit) {display:none}
+.check-settings:not([hidden]) {display:grid;grid-template-columns:minmax(0,1fr) 108px;gap:10px;margin-top:12px}
+.check-settings label {display:grid;gap:5px;font-size:12px;color:#bfcbe2;min-width:0}
+.check-settings input {width:100%;min-width:0;font-family:Consolas,monospace}
+.loop-options {display:flex;flex-wrap:wrap;align-items:center;gap:7px 12px;font-size:12px;color:#aebbd4}
+.loop-options label.check-switch {display:flex;color:#e0d8ff;font-size:13px;gap:7px}
+.loop-options input {width:15px}
+.loop-history {background:#16182b;border:1px solid #38395c;padding:10px 14px;border-radius:10px;font-size:12px;color:#dad1ff;display:grid;gap:7px}
+.loop-history summary {cursor:pointer;color:#b9c3de}
+.loop-history pre {user-select:text;overflow:auto;max-height:150px;overflow-wrap:anywhere;white-space:pre-wrap;color:#d6e1ef}
+.check-log {min-width:0;background:#080e1b;border-radius:8px;border:1px solid #29453e}
+.check-log summary {font-size:12px;padding:8px 11px;color:#88ddbb;cursor:pointer}
+.check-log[data-state="fail"] {border-color:#553038}
+.check-log[data-state="fail"] summary {color:#ffadb1}
+.check-log pre {margin:0;padding:8px 11px 12px;font:12px/1.5 Consolas,monospace;color:#c8d6e9;white-space:pre-wrap;overflow-wrap:anywhere;max-height:142px;overflow:auto;user-select:text}
+.pipeline-run-card[data-state="testing"] {border-color:#9580ce}
+.workflow-retest {color:#c7efff}
 .pipeline-config-section {
   padding:12px 14px; border-radius: var(--r-md);
   background: rgba(255,255,255,0.025); border:1px solid var(--line-subtle);

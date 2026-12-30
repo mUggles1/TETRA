@@ -27,10 +27,12 @@ window.TetraWorkspace = (() => {
         return { projects: [defaultProject], activeId: defaultProject.id, handoffs };
     }
 
-    async function update(change) {
+    async function update(change, durable = false) {
         // Serialize read-modify-write even when two TETRA windows share the profile.
-        const next = await navigator.locks.request(key, () => {
+        return navigator.locks.request(key, async () => {
+            const original = durable ? localStorage.getItem(key) : null;
             const state = read();
+            if (state.projects.includes(defaultProject)) state.projects = [{...defaultProject}];
             change(state);
             const normalized = normalize(state);
             const data = JSON.stringify(normalized);
@@ -38,10 +40,19 @@ window.TetraWorkspace = (() => {
                 throw new Error('工作区超过 4 MiB，请备份并清理历史记录。');
             }
             localStorage.setItem(key, data);
+            if (durable) {
+                // A failed checkpoint must not allow dispatch, or replace a known-good snapshot.
+                try {
+                    if (!persist || !await persist(normalized))
+                        throw Error('磁盘保存失败，已停止开发队列。请检查空间和工作区状态。');
+                } catch (error) {
+                    if (original === null) localStorage.removeItem(key);
+                    else localStorage.setItem(key,original);
+                    throw error;
+                }
+            } else if (persist) void persist(normalized);
             return normalized;
         });
-        if (typeof persist === 'function') void persist(next);
-        return next;
     }
 
     async function replace(state, syncDisk = false) {

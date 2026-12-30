@@ -345,6 +345,16 @@ internal sealed partial class TetraWindow
                 await WaitForUi("document.querySelectorAll('#ruleFilesBar .rule-chip[data-state=\"synced\"]').length === 3");
                 // 验证第二阶段隔离竞技完整闭环（多 Worktree 写入、统一测试、并排 Diff、指定评审、用户确认采纳、安全回滚、安全清理）
                 await VerifyArenaWorkbenchFlow(gitFixture);
+                await VerifyWorkflowChecks(gitFixture);
+                await VerifyWorkflowLoop(gitFixture);
+                await VerifyIndependentTests(gitFixture);
+                await VerifyTaskCenterRefresh();
+                await VerifyDevelopmentPlan();
+                await VerifyDevelopmentQueue();
+                await VerifyRestartRecovery();
+                await VerifyParallelSchedule();
+                await VerifyWorktreeIsolation();
+                await VerifyBatchIntegration();
             }
             // 验证项目重命名、交接记录删除与非默认项目删除
             await browser.ExecuteScriptAsync("""
@@ -391,6 +401,16 @@ internal sealed partial class TetraWindow
                 handoffSidebar = true,
                 funFeatures = true,
                 pipelineFlow = true,
+                workflowChecks = gitFixture is not null,
+                workflowLoop = gitFixture is not null,
+                independentTests = gitFixture is not null,
+                taskCenterRefresh = gitFixture is not null,
+                developmentPlan = gitFixture is not null,
+                developmentQueue = gitFixture is not null,
+                restartRecovery = gitFixture is not null,
+                parallelSchedule = gitFixture is not null,
+                worktreeIsolation = gitFixture is not null,
+                batchIntegration = gitFixture is not null,
                 arenaWorkbench = gitFixture is not null,
                 gitView = gitFixture is not null,
                 registration = summary
@@ -856,14 +876,16 @@ internal sealed partial class TetraWindow
         })()
         """);
 
-    private async Task WaitForUi(string condition)
+    private async Task WaitForUi(string condition, int? attempts = null)
     {
-        for (int attempt = 0; attempt < (condition.Contains("arena", StringComparison.OrdinalIgnoreCase) ? 100 : 30); attempt++)
+        for (int attempt = 0; attempt < (attempts ?? (condition.Contains("arena", StringComparison.OrdinalIgnoreCase) ? 100 : 30)); attempt++)
         {
             await Task.Delay(120);
             if (await browser.ExecuteScriptAsync(condition) == "true") return;
         }
-        string status = await browser.ExecuteScriptAsync("document.getElementById('gitNotice')?.textContent");
+        string status = await browser.ExecuteScriptAsync(developmentCheck
+            ? "[qaDev('Notice').textContent,window.qaQueue?.().map(x=>[x.state,x.phase,x.error]),window.qaBatchConfirm?.length]"
+            : "document.getElementById('gitNotice')?.textContent");
         throw new InvalidOperationException("UI check did not pass: " + condition + "\n" + status);
     }
 }

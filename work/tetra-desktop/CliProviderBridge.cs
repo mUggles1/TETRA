@@ -36,7 +36,10 @@ internal sealed record CliRunResult(
     bool Cancelled,
     bool TimedOut,
     bool Truncated,
-    string? SessionId = null);
+    string? SessionId = null,
+    int ProcessId = 0,
+    string? StartedAtUtc = null,
+    string? EndedAtUtc = null);
 
 internal sealed class CliProviderBridge : IDisposable
 {
@@ -152,7 +155,9 @@ internal sealed class CliProviderBridge : IDisposable
         string? model = null,
         int timeoutSeconds = AppSettingsState.DefaultTimeoutSeconds,
         string? sessionId = null,
-        bool enableSession = false)
+        bool enableSession = false,
+        bool managedTask = false,
+        bool diffOnly = false)
     {
         if (string.IsNullOrWhiteSpace(prompt))
             return new(false, "", "任务内容不能为空。", -1, 0, false, false, false);
@@ -168,6 +173,12 @@ internal sealed class CliProviderBridge : IDisposable
         var invocation = BuildInvocation(agentId, permissionMode, workingDirectory ?? "", out string buildError, model, safeResumeId, assignedNewId);
         if (invocation is null)
             return new(false, "", buildError, -1, 0, false, false, false);
+        if (diffOnly)
+        {
+            if (invocation.Kind != "claude" || permissionMode != "readonly" || enableSession || safeResumeId is not null)
+                return new(false, "", "快照审查只允许新的 Claude 只读调用。", -1, 0, false, false, false);
+            invocation = invocation with { Arguments = [.. invocation.Arguments, "--tools", "", "--no-session-persistence"] };
+        }
 
         bool agy = invocation.Kind == "agy";
         int effectiveTimeoutSeconds = Math.Clamp(timeoutSeconds, 10, AppSettingsState.MaxTimeoutSeconds);
@@ -178,6 +189,8 @@ internal sealed class CliProviderBridge : IDisposable
             return new(false, "", "该任务已在运行中。", -1, 0, false, false, false);
 
         var watch = Stopwatch.StartNew();
+        string startedAtUtc = DateTimeOffset.UtcNow.ToString("O");
+        int processId = 0;
         var stdout = new StringBuilder();
         var stderr = new StringBuilder();
         bool truncated = false;
@@ -188,7 +201,7 @@ internal sealed class CliProviderBridge : IDisposable
             {
                 var usage = await usageBridge.GetUsageAsync("gemini").WaitAsync(linked.Token);
                 if (FailureHint(usage.Note) is { } hint)
-                    return new(false, hint, hint, -1, watch.ElapsedMilliseconds, false, false, false);
+                    return new(false, hint, hint, -1, watch.ElapsedMilliseconds, false, false, false, null, 0, startedAtUtc, DateTimeOffset.UtcNow.ToString("O"));
             }
             var start = new ProcessStartInfo(invocation.FileName)
             {
@@ -210,9 +223,13 @@ internal sealed class CliProviderBridge : IDisposable
             start.Environment["TERM"] = "dumb";
 
             AppLog.Info("CliBridge", $"启动 {invocation.DisplayName} (agent={agentId}, mode={permissionMode}, cwd={invocation.WorkingDirectory})");
+            using var job = managedTask ? new ChildProcessJob() : null;
             using var process = Process.Start(start);
             if (process is null)
-                return new(false, "", $"无法启动 {invocation.DisplayName} 进程。", -1, watch.ElapsedMilliseconds, false, false, false);
+                return new(false, "", $"无法启动 {invocation.DisplayName} 进程。", -1, watch.ElapsedMilliseconds, false, false, false, null, 0, startedAtUtc, DateTimeOffset.UtcNow.ToString("O"));
+            startedAtUtc = DateTimeOffset.UtcNow.ToString("O");
+            try { processId = process.Id; } catch { }
+            job?.Attach(process);
 
             using var termination = linked.Token.Register(() => TryKillTree(process));
             bool structured = agy || agentId == "dsh";
@@ -238,7 +255,7 @@ internal sealed class CliProviderBridge : IDisposable
                 string partial = CombineOutput(stdout, stderr);
                 string msg = timedOut ? $"{invocation.DisplayName} 执行超时（已超过 {effectiveTimeoutSeconds} 秒）并已终止。" : "已手动中止任务。";
                 AppLog.Warn("CliBridge", $"{invocation.DisplayName} 结束: {msg}");
-                return new(false, partial, msg, -1, watch.ElapsedMilliseconds, !timedOut, timedOut, truncated);
+                return new(false, partial, msg, -1, watch.ElapsedMilliseconds, !timedOut, timedOut, truncated, null, processId, startedAtUtc, DateTimeOffset.UtcNow.ToString("O"));
             }
 
             catch
@@ -264,20 +281,21 @@ internal sealed class CliProviderBridge : IDisposable
             string status = ok
                 ? $"{invocation.DisplayName} 已完成（{watch.Elapsed.TotalSeconds:F1}s），回执已自动录入。"
                 : failure ?? (process.ExitCode == 0 ? "CLI 未返回有效回执。" : $"{invocation.DisplayName} 退出码 {process.ExitCode}，请查看输出。");
-            AppLog.Info("CliBridge", $"{invocation.DisplayName} 退出 (code={process.ExitCode}, ms={watch.ElapsedMilliseconds}, chars={finalOutput.Length})");
-            return new(ok, finalOutput, status, process.ExitCode, watch.ElapsedMilliseconds, false, false, truncated, resolvedSessionId);
+            string endedAtUtc = DateTimeOffset.UtcNow.ToString("O");
+            AppLog.Info("CliBridge", $"{invocation.DisplayName} 退出 (pid={processId}, code={process.ExitCode}, ms={watch.ElapsedMilliseconds}, chars={finalOutput.Length})");
+            return new(ok, finalOutput, status, process.ExitCode, watch.ElapsedMilliseconds, false, false, truncated, resolvedSessionId, processId, startedAtUtc, endedAtUtc);
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested)
         {
             bool cancelled = userCts.IsCancellationRequested;
             return new(false, "", cancelled ? "已手动中止任务。" : "CLI 登录检测超时。", -1,
-                watch.ElapsedMilliseconds, cancelled, !cancelled, false);
+                watch.ElapsedMilliseconds, cancelled, !cancelled, false, null, processId, startedAtUtc, DateTimeOffset.UtcNow.ToString("O"));
         }
         catch (Exception ex)
         {
             AppLog.Error("CliBridge", $"执行 {invocation.DisplayName} 异常", ex);
             return new(false, CombineOutput(stdout, stderr), $"启动或运行 {invocation.DisplayName} 失败：{ex.Message}",
-                -1, watch.ElapsedMilliseconds, false, false, truncated);
+                -1, watch.ElapsedMilliseconds, false, false, truncated, null, processId, startedAtUtc, DateTimeOffset.UtcNow.ToString("O"));
         }
         finally
         {
